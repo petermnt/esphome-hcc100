@@ -1,0 +1,9 @@
+# Development package for the HCC100 protocol library.
+# BLE transport and sensor entities are still under development.
+external_components:
+  - source:
+      type: local
+      path: hcc100_components
+    components: [hcc100]
+
+hcc100: {}

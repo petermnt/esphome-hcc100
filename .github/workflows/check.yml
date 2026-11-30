@@ -1,0 +1,35 @@
+name: Check
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  protocol:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install './tests/reference[dev]'
+      - run: python -m pytest -q tests/reference/tests
+      - name: Check the native codec against the reference
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror tests/test_framing.cpp hcc100_components/hcc100/framing.cpp -o /tmp/hcc100-framing-test
+          /tmp/hcc100-framing-test
+          python tests/check_framing.py /tmp/hcc100-framing-test
+
+  firmware:
+    runs-on: ubuntu-latest
+    container: ghcr.io/esphome/esphome:2026.11.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: esphome config examples/esp32.yaml
+      - run: esphome compile examples/esp32.yaml
