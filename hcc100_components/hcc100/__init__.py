@@ -22,6 +22,20 @@ DEPENDENCIES = ["esp32", "esp32_ble_tracker"]
 Hcc100 = cg.esphome_ns.namespace("hcc100").class_("Hcc100", esp32_ble_client.BLEClientBase)
 
 
+def controller_address(value):
+    value = cv.string_strict(value)
+    if value == "auto":
+        return value
+    if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", value):
+        raise cv.Invalid("expected auto or a Bluetooth MAC address (XX:XX:XX:XX:XX:XX)")
+    address = cv.mac_address(value)
+    if not any(address.parts):
+        raise cv.Invalid("the HCC100 MAC address cannot be all zeros")
+    if all(byte == 0xFF for byte in address.parts):
+        raise cv.Invalid("the HCC100 MAC address cannot be the broadcast address")
+    return address
+
+
 def fingerprint(value):
     value = cv.string_strict(value)
     if not re.fullmatch(r"[0-9a-f]{64}|(?:[0-9a-f]{2}:){31}[0-9a-f]{2}", value, re.I):
@@ -33,7 +47,7 @@ CONFIG_SCHEMA = cv.All(
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(Hcc100),
-            cv.Required(CONF_MAC_ADDRESS): cv.mac_address,
+            cv.Optional(CONF_MAC_ADDRESS, default="auto"): controller_address,
             cv.Optional("poll_interval", default="15s"): cv.All(
                 cv.positive_time_period_milliseconds,
                 cv.Range(min=TimePeriod(seconds=15), max=TimePeriod(seconds=300)),
@@ -61,7 +75,8 @@ async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     await esp32_ble_tracker.register_client(var, config)
-    cg.add(var.set_address(config[CONF_MAC_ADDRESS].as_hex))
+    if config[CONF_MAC_ADDRESS] != "auto":
+        cg.add(var.set_address(config[CONF_MAC_ADDRESS].as_hex))
     cg.add(var.set_poll_interval(config["poll_interval"].total_milliseconds))
     await setup_entities(var, config)
     if "certificate_sha256" in config:

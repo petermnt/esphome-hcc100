@@ -27,6 +27,12 @@ jobs:
         run: |
           c++ -std=c++17 -Wall -Wextra -Werror tests/test_zone_names.cpp hcc100_components/hcc100/zone_names.cpp -o /tmp/hcc100-names-test
           /tmp/hcc100-names-test
+      - name: Check Bluetooth discovery and saved controller selection
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror tests/test_discovery.cpp hcc100_components/hcc100/discovery.cpp -o /tmp/hcc100-discovery-test
+          /tmp/hcc100-discovery-test
+          c++ -std=c++17 -Wall -Wextra -Werror -Itests/stubs tests/test_binding_store.cpp hcc100_components/hcc100/binding_store.cpp -o /tmp/hcc100-binding-test
+          /tmp/hcc100-binding-test
       - name: Check out the ArduinoJson version used by ESPHome 2026.11.1
         uses: actions/checkout@v4
         with:
@@ -61,5 +67,14 @@ jobs:
           persist-credentials: false
       - name: Compile firmware
         run: esphome compile ${{ matrix.config }}
-      - name: Verify device registration, entity assignments and display precision
+      - name: Verify controller selection, entity assignments and display precision
         run: python3 tests/check_entities.py ${{ matrix.mode }} /tmp/hcc100-ci-build/${{ matrix.node }}/src/main.cpp
+      - name: Reject invalid address overrides
+        if: matrix.mode == 'auto'
+        run: |
+          for address in '00:00:00:00:00:00' 'FF:FF:FF:FF:FF:FF' 'malformed'; do
+            if esphome -s hcc100_mac "$address" config examples/esp32-auto.yaml; then
+              echo "Unexpectedly accepted invalid controller address $address"
+              exit 1
+            fi
+          done

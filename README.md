@@ -6,25 +6,18 @@ After authenticating, the ESP32 polls the controller on the same encrypted conne
 
 ## Load the development package
 
-Add the package to an ESP32 node with network access. Set `hcc100_mac` in the node’s `secrets.yaml` to the Bluetooth address used by HCC100 Local. Keep the node’s existing Wi-Fi or Ethernet and ESPHome API configuration.
+Add the package to an ESP32 node with Wi-Fi or Ethernet and the ESPHome API enabled. On a new installation, this is the entire HCC100 configuration.
 
 ```yaml
-substitutions:
-  hcc100_mac: !secret hcc100_mac
-
 packages:
-  hcc100:
-    url: https://github.com/petermnt/esphome-hcc100
-    ref: dev
-    files: [hcc100.yaml]
-    refresh: 0s
+  hcc100: github://petermnt/esphome-hcc100/hcc100.yaml@dev
 ```
 
 The package uses one BLE client slot and supplies an SNTP clock so the ESP32 can check the certificate dates even while Home Assistant is down. For a dedicated reader that should stay up through long Home Assistant outages, set `reboot_timeout: 0s` under the node’s existing `api:` configuration. ESPHome otherwise defaults to restarting the node after 15 minutes without an API client. [ESPHome API settings](https://esphome.io/components/api/#configuration-variables)
 
 ### How rooms appear in Home Assistant
 
-The MAC is the only HCC100 setting required. The first authenticated poll reads the assigned rooms and their names. A controller room named `Bedroom` becomes a device named **HCC100 Bedroom** with a **Temperature** entity, typically `sensor.hcc100_bedroom_temperature` on a fresh installation. Home Assistant generates the entity ID using its naming settings. Temperatures and setpoints have one decimal place and demand percentages have none.
+The first authenticated poll reads the assigned rooms and their names. A controller room named `Bedroom` becomes a device named **HCC100 Bedroom** with a **Temperature** entity, typically `sensor.hcc100_bedroom_temperature` on a fresh installation. Home Assistant generates the entity ID using its naming settings. Temperatures and setpoints have one decimal place and demand percentages have none.
 
 The package reserves eight ESPHome device slots. Home Assistant can show an empty **Zone N** device for a slot before discovery or while it is unused. The ESP32 exposes the measurement entities when it first sees that slot assigned. An assigned room with no usable name gets **HCC100 Zone N**. Duplicate room names are distinguished by zone number. Once discovered, a room keeps its device and entities if its outputs are later unassigned. Its measurements then become unknown.
 
@@ -58,15 +51,26 @@ Without a configured fingerprint, the ESP32 saves the controller certificate fin
 For a hardware trial, release the controller from the existing HCC100 Local reader or installer app first. Watch **HCC100 Pairing Status** in Home Assistant or the ESPHome log. Pairing runs locally on the ESP32.
 
 1. Wait for **Waiting for controller button**. After a cold boot the status may first say **Waiting for clock**.
-2. Press the HCC100 Bluetooth pinhole once. When the ESP32 sees the configured address advertise, it starts a 50-second window and displays **Controller found - confirm on controller**.
+2. Press the HCC100 Bluetooth pinhole once. On first setup the ESP32 listens for an advertised name starting with `HCC100` or service UUID `0xF300`. It allows three seconds for other candidates to appear. When **Controller found - confirm on controller** appears, continue to the second press. A configured or previously saved address skips the candidate check.
 3. Press the pinhole a second time to open the controller’s connection window. The ESP32 retries a refused connection after three seconds within its original window. You do not need to press anything in Home Assistant.
 4. **Authenticating** means the ESP32 subscribed to controller notifications and started the handshake. **Authenticated** means it checked the controller certificate, negotiated fresh keys, and received a complete encrypted response identifying the model as HCC100.
 
 If the window expires or the link drops, the ESP32 clears the session and waits for the controller to advertise again. Repeat the button sequence when prompted. A fingerprint mismatch or other authentication failure is recorded in the ESPHome log. The 50 seconds is the firmware’s limit. The controller determines how long it accepts a connection. [Upstream two-press flow](https://github.com/mtshare/ha-hcc100-ble/blob/v0.1.3/custom_components/hcc100_local/config_flow.py)
 
+After the first successful automatic pairing, the ESP32 saves the controller address and certificate fingerprint together. On future boots it waits for that same address. A Home Assistant restart leaves the ESP32's Bluetooth session running.
+
+If multiple HCC100 controllers advertise during discovery, the ESP32 waits. Let all of them stop advertising for a minute, then press the button on just the one you want. You can also select a controller explicitly using its Bluetooth address from HCC100 Local. This is useful when the advertisement contains neither a recognizable name nor the service UUID.
+
+```yaml
+substitutions:
+  hcc100_mac: !secret hcc100_mac
+```
+
+Existing installations can keep their MAC override. An explicit MAC selects that controller while the override is present. Removing it restores any previously saved automatic selection. A reader that has only ever used an explicit MAC discovers the address on its next pairing and checks any certificate pin already stored for that address. If that reader uses automatic room names, follow the config-entry upgrade steps above when first removing the MAC so HA retains the existing room entities during pairing.
+
 ## Develop from a local checkout
 
-The examples use a placeholder address and test network and include the package from the checkout. These commands build firmware without contacting a controller. [Automatic discovery](examples/esp32-auto.yaml) · [Explicit rooms](examples/esp32.yaml)
+The examples use a test network and include the package from the checkout. These commands build firmware without contacting a controller. [Automatic controller and room discovery](examples/esp32-auto.yaml) · [Explicit address and rooms](examples/esp32.yaml)
 
 ```sh
 esphome config examples/esp32-auto.yaml

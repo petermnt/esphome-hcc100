@@ -12,6 +12,8 @@ def main():
     args = parser.parse_args()
     code = args.source.read_text()
     automatic = args.mode == "auto"
+    addresses = re.findall(r"->set_address\(([^)]+)\);", code)
+    assert addresses == ([] if automatic else ["0x020000000001ULL"]), addresses
     zones = range(1, 9) if automatic else (1, 3)
     controller = "hcc100_controller"
     devices = {controller, *(f"hcc100_zone_{n}" for n in zones)}
@@ -51,7 +53,7 @@ def main():
             }
         for field, precision in expected.items():
             assert decimals.get(fields[field]) == precision, f"{device}.{field} precision"
-    print(f"Verified {args.mode} registration, device bindings and display precision.")
+    print(f"Verified {args.mode} address setup, entity registration, device bindings and precision.")
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "auth_session.h"
+#include "discovery.h"
 #include "framing.h"
 #include "zone_entities.h"
 #include "esphome/components/esp32_ble_client/ble_client_base.h"
@@ -29,6 +30,8 @@ class Hcc100 : public esp32_ble_client::BLEClientBase, public ZoneEntities {
  private:
   enum class Phase { WAIT, OPEN, DISCOVER, SUBSCRIBE, AUTH, READY, POLL, TEARDOWN };
   void idle_status_();
+  void finish_discovery_();
+  void start_pairing_window_();
   void status_(const char *text);
   void fail_(const char *reason);
   void end_attempt_();
@@ -37,10 +40,14 @@ class Hcc100 : public esp32_ble_client::BLEClientBase, public ZoneEntities {
   void start_poll_();
   void finish_exchange_();
   void stop_polling_();
+  bool restore_target_();
+  void set_target_(uint64_t address);
+  bool select_candidate_(uint64_t address);
+  void release_candidate_();
   bool load_pin_();
-  bool save_pin_();
+  bool save_authenticated_target_();
 #ifdef USE_HCC100_AUTO_NAMES
-  void restore_zone_names_();
+  bool restore_zone_names_();
   void update_zone_names_(const PollSnapshot &snapshot);
   bool save_zone_names_();
   uint32_t names_checked_ms_{};
@@ -48,13 +55,16 @@ class Hcc100 : public esp32_ble_client::BLEClientBase, public ZoneEntities {
   bool reading_names_{};
   bool last_name_read_rejected_{};
   bool names_dirty_{};
+  bool restored_inventory_{};
 #endif
 
   Phase phase_{Phase::WAIT};
+  ControllerDiscovery discovery_;
   bool cooldown_{false};
   bool pin_store_ok_{false};
   bool explicit_pin_{false};
   bool pinned_{false};
+  bool provisional_{false};
   bool write_pending_{false};
   uint32_t poll_interval_ms_{15000};
   uint32_t poll_started_ms_{0};

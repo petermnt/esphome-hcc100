@@ -31,7 +31,7 @@ time:
   - platform: sntp
 
 hcc100:
-  mac_address: ${hcc100_mac}
+  mac_address: ${ hcc100_mac | default('auto') }
   pairing_status:
     name: HCC100 Pairing Status
   controller_device: hcc100_controller

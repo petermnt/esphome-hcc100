@@ -6,6 +6,7 @@
 #include <ctime>
 
 #include <nvs.h>
+#include "binding_store.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 #if defined(USE_HCC100_AUTO_NAMES) && defined(USE_API)
@@ -16,7 +17,6 @@
 namespace esphome::hcc100 {
 using esp32_ble_tracker::ClientState;
 static const char *const TAG = "hcc100";
-static constexpr const char *NVS_NAMESPACE = "hcc100";
 static constexpr uint32_t ATTEMPT_MS = 50000;
 static constexpr uint32_t RETRY_MS = 3000;
 static constexpr uint32_t CANCEL_TIMEOUT_MS = 10000;
@@ -33,18 +33,66 @@ static bool clock_set() { return std::time(nullptr) >= 1577836800; }
 void Hcc100::setup() {
   BLEClientBase::setup();
   this->set_auto_connect(true);
-  std::snprintf(this->nvs_key_, sizeof(this->nvs_key_), "%012llx",
-                static_cast<unsigned long long>(this->get_address()));
-  this->pin_store_ok_ = this->load_pin_();
+  this->pin_store_ok_ = this->restore_target_();
 #ifdef USE_HCC100_AUTO_NAMES
-  this->restore_zone_names_();
+  if (this->pin_store_ok_ && this->get_address() != 0)
+    this->restore_zone_names_();
 #endif
   this->idle_status_();
   this->set_interval("clock", 1000, [this]() { this->idle_status_(); });
 }
 
+void Hcc100::set_target_(uint64_t address) {
+  this->set_address(address);
+  std::snprintf(this->nvs_key_, sizeof(this->nvs_key_), "%012llx", static_cast<unsigned long long>(address));
+}
+
+bool Hcc100::restore_target_() {
+  if (this->get_address() != 0) {
+    this->set_target_(this->get_address());
+    return this->load_pin_();
+  }
+  ControllerBinding binding;
+  const auto status = load_controller_binding(binding);
+  if (status == BindingStatus::MISSING)
+    return true;
+  if (status != BindingStatus::VALID) {
+    ESP_LOGE(TAG, "Could not read the saved controller binding");
+    return false;
+  }
+  if (this->explicit_pin_ && this->pin_ != binding.fingerprint) {
+    ESP_LOGE(TAG, "Configured fingerprint conflicts with the saved controller binding");
+    return false;
+  }
+  this->set_target_(binding.address);
+  this->pin_ = binding.fingerprint;
+  this->pinned_ = true;
+  return true;
+}
+
+bool Hcc100::select_candidate_(uint64_t address) {
+  this->provisional_ = true;
+  this->set_target_(address);
+  if (this->load_pin_())
+    return true;
+  ESP_LOGW(TAG, "Could not verify the stored certificate pin for the discovered address");
+  this->release_candidate_();
+  return false;
+}
+
+void Hcc100::release_candidate_() {
+  if (!this->provisional_)
+    return;
+  this->provisional_ = false;
+  this->set_address(0);
+  this->nvs_key_[0] = '\0';
+  this->pinned_ = this->explicit_pin_;
+  if (!this->explicit_pin_)
+    this->pin_.fill(0);
+}
+
 #ifdef USE_HCC100_AUTO_NAMES
-void Hcc100::restore_zone_names_() {
+bool Hcc100::restore_zone_names_() {
   nvs_handle_t handle;
   auto err = nvs_open(NAMES_NAMESPACE, NVS_READONLY, &handle);
   if (err == ESP_OK) {
@@ -52,13 +100,12 @@ void Hcc100::restore_zone_names_() {
     size_t size = data.size();
     err = nvs_get_blob(handle, this->nvs_key_, data.data(), &size);
     nvs_close(handle);
-    if (err == ESP_OK && this->names_.decode(data.data(), size)) {
-      this->apply_zone_names_();
-      return;
-    }
+    if (err == ESP_OK && this->names_.decode(data.data(), size))
+      return this->apply_zone_names_();
   }
   if (err != ESP_ERR_NVS_NOT_FOUND)
     ESP_LOGW(TAG, "Could not restore room names; waiting for controller discovery");
+  return false;
 }
 
 bool Hcc100::save_zone_names_() {
@@ -99,8 +146,10 @@ void Hcc100::update_zone_names_(const PollSnapshot &snapshot) {
     if (this->names_dirty_)
       ESP_LOGW(TAG, "Could not save room names; will retry");
   }
-  if (!changed || !this->apply_zone_names_())
+  const bool inventory_changed = changed && this->apply_zone_names_();
+  if (!inventory_changed && !this->restored_inventory_)
     return;
+  this->restored_inventory_ = false;
   ESP_LOGI(TAG, "Room inventory updated");
 #ifdef USE_API
   // HA fetches DeviceInfo and the entity list on each API connection. Refresh
@@ -117,38 +166,39 @@ void Hcc100::update_zone_names_(const PollSnapshot &snapshot) {
 #endif
 
 bool Hcc100::load_pin_() {
-  if (this->explicit_pin_) {
-    this->pinned_ = true;
+  this->pinned_ = this->explicit_pin_;
+  if (this->explicit_pin_ && !this->provisional_)
     return true;
-  }
-  nvs_handle_t handle;
-  auto err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle);
-  if (err == ESP_ERR_NVS_NOT_FOUND)
-    return true;  // First enrollment.
-  if (err != ESP_OK)
+  std::array<uint8_t, 32> stored{};
+  const auto status = load_controller_pin(this->get_address(), stored);
+  if (status == BindingStatus::MISSING)
+    return true;
+  if (status != BindingStatus::VALID || (this->explicit_pin_ && stored != this->pin_))
     return false;
-  size_t size = this->pin_.size();
-  err = nvs_get_blob(handle, this->nvs_key_, this->pin_.data(), &size);
-  nvs_close(handle);
-  if (err == ESP_ERR_NVS_NOT_FOUND)
-    return true;
-  this->pinned_ = err == ESP_OK && size == this->pin_.size();
-  return this->pinned_;  // A damaged or unreadable pin must not trigger re-enrollment.
+  this->pin_ = stored;
+  this->pinned_ = true;
+  return true;
 }
 
-bool Hcc100::save_pin_() {
-  if (this->pinned_)
+bool Hcc100::save_authenticated_target_() {
+  if (this->pinned_ && !this->provisional_)
     return true;
-  nvs_handle_t handle;
-  if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK)
+  ControllerBinding verified{this->get_address(), {}};
+  std::copy_n(this->auth_.fingerprint(), verified.fingerprint.size(), verified.fingerprint.begin());
+  if (this->provisional_) {
+    if (!save_controller_binding(verified))
+      return false;
+    this->provisional_ = false;
+#ifdef USE_HCC100_AUTO_NAMES
+    // A former fixed-MAC install may already have a room cache for this
+    // controller. Announce restored rooms together with the first live poll.
+    this->restored_inventory_ = this->restore_zone_names_();
+#endif
+    ESP_LOGI(TAG, "Saved authenticated HCC100 address %s", this->address_str());
+  } else if (!save_controller_pin(verified.address, verified.fingerprint)) {
     return false;
-  auto err = nvs_set_blob(handle, this->nvs_key_, this->auth_.fingerprint(), this->pin_.size());
-  if (err == ESP_OK)
-    err = nvs_commit(handle);
-  nvs_close(handle);
-  if (err != ESP_OK)
-    return false;
-  std::copy_n(this->auth_.fingerprint(), this->pin_.size(), this->pin_.begin());
+  }
+  this->pin_ = verified.fingerprint;
   this->pinned_ = true;
   return true;
 }
@@ -165,23 +215,69 @@ void Hcc100::status_(const char *text) {
 void Hcc100::idle_status_() {
   if (this->phase_ != Phase::WAIT || this->cooldown_)
     return;
+  this->discovery_.expire(millis());
   if (!this->pin_store_ok_)
     this->status_("Certificate storage unavailable");
   else if (!clock_set())
     this->status_("Waiting for clock");
+  else if (this->discovery_.state() == ControllerDiscovery::State::MULTIPLE)
+    this->status_("Multiple controllers found - set hcc100_mac or retry with one");
+  else if (this->discovery_.state() == ControllerDiscovery::State::LISTENING)
+    this->status_("Checking for other controllers");
   else
     this->status_("Waiting for controller button");
 }
 
 bool Hcc100::parse_device(const esp32_ble_tracker::ESPBTDevice &device) {
-  if (this->phase_ != Phase::WAIT || this->cooldown_ || !this->pin_store_ok_ || !clock_set() ||
-      !BLEClientBase::parse_device(device))
+  if (this->phase_ != Phase::WAIT || this->cooldown_ || !this->pin_store_ok_ || !clock_set())
     return false;
-  // The base client matched our configured MAC and retained its advertised address type.
+  if (this->get_address() != 0) {
+    if (!BLEClientBase::parse_device(device))
+      return false;
+    this->start_pairing_window_();
+    return true;
+  }
+
+  if (this->state() != ClientState::IDLE || this->get_gattc_if() == ESP_GATT_IF_NONE)
+    return false;
+  const auto &services = device.get_service_uuids();
+  const auto service = esp32_ble_tracker::ESPBTUUID::from_uint16(0xf300);
+  const auto name = device.get_name();
+  if (!matches_hcc100_advertisement({name.c_str(), name.size()},
+                                    std::find(services.begin(), services.end(), service) != services.end()))
+    return false;
+  const auto previous = this->discovery_.state();
+  const bool first = this->discovery_.observe({device.address_uint64(), static_cast<uint8_t>(device.get_address_type())},
+                                               millis());
+  if (first || previous != this->discovery_.state()) {
+    char address[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
+    ESP_LOGI(TAG, "Discovered HCC100 candidate %s", device.address_str_to(address));
+    this->idle_status_();
+  }
+  if (first)
+    this->set_timeout("find_controller", ControllerDiscovery::LISTEN_MS, [this]() { this->finish_discovery_(); });
+  return true;
+}
+
+void Hcc100::finish_discovery_() {
+  const auto candidate = this->discovery_.take(millis());
+  if (candidate.address == 0 || this->phase_ != Phase::WAIT || this->cooldown_ || !this->pin_store_ok_ ||
+      !clock_set() || this->get_address() != 0 || this->state() != ClientState::IDLE ||
+      this->get_gattc_if() == ESP_GATT_IF_NONE)
+    return;
+  if (!this->select_candidate_(candidate.address))
+    return;
+  // The advertiser may already have stopped. Use the address type from the
+  // original report and let the tracker stop the scan and promote this client.
+  this->set_remote_addr_type(static_cast<esp_ble_addr_type_t>(candidate.address_type));
+  this->start_pairing_window_();
+  this->set_state(ClientState::DISCOVERED);
+}
+
+void Hcc100::start_pairing_window_() {
   this->phase_ = Phase::OPEN;
   this->status_("Controller found - confirm on controller");
   this->set_timeout("handshake", ATTEMPT_MS, [this]() { this->fail_("Connection or handshake timed out"); });
-  return true;
 }
 
 void Hcc100::end_attempt_() {
@@ -196,6 +292,7 @@ void Hcc100::end_attempt_() {
   this->write_pending_ = false;
   this->tx_ = this->rx_ = this->cccd_ = 0;
   this->mtu_ = 23;
+  this->release_candidate_();
   this->phase_ = Phase::WAIT;
   this->cooldown_ = true;
   this->status_("Disconnected - waiting to retry");
@@ -241,6 +338,10 @@ void Hcc100::fail_(const char *reason) {
 
 void Hcc100::set_state(ClientState state) {
   BLEClientBase::set_state(state);
+  if (state == ClientState::INIT) {
+    this->cancel_timeout("find_controller");
+    this->discovery_ = {};
+  }
   if (this->phase_ == Phase::WAIT)
     return;
   if (this->phase_ == Phase::OPEN && state == ClientState::IDLE) {
@@ -315,8 +416,8 @@ void Hcc100::start_poll_() {
 
 void Hcc100::finish_exchange_() {
   if (this->phase_ == Phase::AUTH && this->auth_.ready()) {
-    if (!this->save_pin_()) {
-      this->fail_("Could not persist the authenticated controller certificate");
+    if (!this->save_authenticated_target_()) {
+      this->fail_("Could not save the authenticated controller identity");
       return;
     }
     this->cancel_timeout("handshake");
@@ -376,6 +477,17 @@ bool Hcc100::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc
   // back to ESTABLISHED and disarm the base client's close timeout.
   if ((event == ESP_GATTC_SEARCH_RES_EVT || event == ESP_GATTC_SEARCH_CMPL_EVT) && this->phase_ != Phase::DISCOVER)
     return false;
+  if (event == ESP_GATTC_CLOSE_EVT && !this->check_addr(param->close.remote_bda))
+    return false;  // A released candidate's connection id can subsequently be reused.
+  if (event == ESP_GATTC_OPEN_EVT && gattc_if != ESP_GATT_IF_NONE && gattc_if == this->get_gattc_if() &&
+      !this->check_addr(param->open.remote_bda)) {
+    // A timed-out candidate may already have been released or replaced. Its
+    // late OPEN still belongs to this GATT app, but not to the current attempt.
+    if ((param->open.status == ESP_GATT_OK || param->open.status == ESP_GATT_ALREADY_OPEN) &&
+        param->open.conn_id != this->conn_id_ && esp_ble_gattc_close(gattc_if, param->open.conn_id) != ESP_OK)
+      ESP_LOGW(TAG, "Could not submit close for a released controller");
+    return true;
+  }
   if (event == ESP_GATTC_OPEN_EVT && this->state() != ClientState::CONNECTING) {
     if (gattc_if != this->get_gattc_if() || !this->check_addr(param->open.remote_bda))
       return false;
