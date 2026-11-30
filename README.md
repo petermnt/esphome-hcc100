@@ -2,7 +2,7 @@
 
 An experimental read-only ESPHome client for the Resideo HCC100 underfloor heating controller. The ESP32 owns the Bluetooth connection and authenticates directly. Home Assistant can display pairing status through the ESPHome API and can reconnect to the ESP32 after a Core restart.
 
-After authenticating, the ESP32 polls the controller on the same encrypted connection, including while Home Assistant is offline. Each configured zone has a device page with temperature, setpoint, demand, count of open outputs, and an outputs-open binary sensor. The HCC100 has a device page for firmware, system demand, supply and outdoor temperatures, and raw pump and mode codes. Home Assistant lists the controller and zone devices as connected through the ESPHome node.
+After authenticating, the ESP32 polls the controller on the same encrypted connection, including while Home Assistant is offline. Each assigned zone has a device page with temperature, setpoint, demand, count of open outputs, and an outputs-open binary sensor. The HCC100 has a device page for firmware, system demand, supply and outdoor temperatures, and raw pump and mode codes. Home Assistant lists the controller and zone devices as connected through the ESPHome node.
 
 ## Load the development package
 
@@ -11,9 +11,6 @@ Add the package to an ESP32 node with network access. Set `hcc100_mac` in the no
 ```yaml
 substitutions:
   hcc100_mac: !secret hcc100_mac
-  hcc100_zones:
-    - {number: 1, name: Office}
-    - {number: 2, name: Bedroom}
 
 packages:
   hcc100:
@@ -25,7 +22,25 @@ packages:
 
 The package uses one BLE client slot and supplies an SNTP clock so the ESP32 can check the certificate dates even while Home Assistant is down. For a dedicated reader that should stay up through long Home Assistant outages, set `reboot_timeout: 0s` under the node’s existing `api:` configuration. ESPHome otherwise defaults to restarting the node after 15 minutes without an API client. [ESPHome API settings](https://esphome.io/components/api/#configuration-variables)
 
-Set the zone numbers to the HCC100’s assignments and the names to the labels you want in HA. With no zone override, the package creates eight devices named Zone 1 through Zone 8. An unassigned zone has no readings. The firmware checks assignments on each poll. The output readings describe the controller’s commands to the valves. An inconsistent output mask makes both output readings unknown. Each zone also has four diagnostics, disabled by default, for the assigned, open and closed output masks and whether they agree.
+### How rooms appear in Home Assistant
+
+The MAC is the only HCC100 setting required. The first authenticated poll reads the assigned rooms and their names. A controller room named `Bedroom` becomes a device named **HCC100 Bedroom** with a **Temperature** entity, typically `sensor.hcc100_bedroom_temperature` on a fresh installation. Home Assistant generates the entity ID using its naming settings. Temperatures and setpoints have one decimal place and demand percentages have none.
+
+The package reserves eight ESPHome device slots. Home Assistant can show an empty **Zone N** device for a slot before discovery or while it is unused. The ESP32 exposes the measurement entities when it first sees that slot assigned. An assigned room with no usable name gets **HCC100 Zone N**. Duplicate room names are distinguished by zone number. Once discovered, a room keeps its device and entities if its outputs are later unassigned. Its measurements then become unknown.
+
+The ESP32 checks assignments every poll and room labels every five minutes. When it discovers or renames a room, it briefly reconnects Home Assistant's native API client so HA reads the updated inventory. The HCC100 Bluetooth session keeps polling. Names are saved on the ESP32 and restored before HA connects after a reboot. Zone numbers identify the devices, so renaming a room keeps its existing HA entity IDs and automations. A name set by the user in HA takes precedence.
+
+To expose just selected rooms or supply your own device names, add an optional list under the node’s existing `substitutions`. An empty list publishes only the controller. Explicit names are used as written.
+
+```yaml
+  hcc100_zones:
+    - {number: 1, name: HCC100 Office}
+    - {number: 2, name: HCC100 Bedroom}
+```
+
+**Upgrading an existing reader.** Keep an existing `hcc100_zones` list for a straightforward upgrade. To switch an existing installation to automatic discovery for the first time, disable this node’s ESPHome config entry in HA before flashing. Pair the updated ESP32, wait for **Room inventory updated** in the ESPHome log, then enable the config entry. This lets HA see the assigned rooms on its first inventory refresh and protects their registry customizations. The same procedure applies when upgrading from the older package that exposed all eight rooms by default.
+
+The output readings describe the controller’s commands to the valves. An inconsistent output mask makes both output readings unknown. Each zone also has four diagnostics, disabled by default, for the assigned, open and closed output masks and whether they agree.
 
 Polling starts immediately after authentication and normally repeats every 15 seconds. The ESP32 publishes each completed scan together. Optional system measurements can be unknown while zone readings remain available. To change the cadence, set `poll_interval` under `hcc100` (for example, `30s`).
 
@@ -51,11 +66,11 @@ If the window expires or the link drops, the ESP32 clears the session and waits 
 
 ## Develop from a local checkout
 
-The example uses a placeholder address and test network and includes the package from the checkout. These commands build firmware without contacting a controller. [Example node configuration](examples/esp32.yaml)
+The examples use a placeholder address and test network and include the package from the checkout. These commands build firmware without contacting a controller. [Automatic discovery](examples/esp32-auto.yaml) · [Explicit rooms](examples/esp32.yaml)
 
 ```sh
-esphome config examples/esp32.yaml
-esphome compile examples/esp32.yaml
+esphome config examples/esp32-auto.yaml
+esphome compile examples/esp32-auto.yaml
 ```
 
 CI uses ESPHome 2026.11.1. To run the protocol tests, use a Python 3.13+ virtual environment, a C++17 compiler, Mbed TLS development headers and libraries (Ubuntu 24.04 package `libmbedtls-dev`), and the ArduinoJson 7.4.3 headers.

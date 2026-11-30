@@ -83,11 +83,11 @@ bool AuthSession::queue_poll_request() {
   return true;
 }
 
-bool AuthSession::start_poll() {
+bool AuthSession::start_poll(bool refresh_names) {
   if (phase_ != Phase::READY)
     return false;
   phase_ = Phase::POLLING;
-  poll_.begin();
+  poll_.begin(refresh_names);
   return queue_poll_request();
 }
 

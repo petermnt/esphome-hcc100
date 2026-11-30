@@ -45,9 +45,19 @@ template<typename T> static void field(JsonObject obj, const char *name, const s
     obj[name] = nullptr;
 }
 
-static void emit_snapshot(const PollSnapshot &snapshot, const std::string &firmware) {
+static void emit_snapshot(const PollSnapshot &snapshot, const AuthSession &session, bool include_names) {
   JsonDocument json;
-  json["firmware"] = firmware;
+  json["firmware"] = session.firmware();
+  if (include_names) {
+    json["zone_names_rejected"] = session.zone_names_rejected();
+    auto names = json["controller_zone_names"].to<JsonArray>();
+    for (const auto &name : session.controller_zone_names()) {
+      if (name)
+        names.add(*name);
+      else
+        names.add(nullptr);
+    }
+  }
   JsonArray zones = json["zones"].to<JsonArray>();
   for (size_t i = 0; i < snapshot.zones.size(); ++i) {
     const auto &zone = snapshot.zones[i];
@@ -86,14 +96,16 @@ static void emit_snapshot(const PollSnapshot &snapshot, const std::string &firmw
 }
 
 int main(int argc, char **argv) {
-  if (argc != 4 && argc != 5)
+  if (argc < 4 || argc > 6)
     return 2;
   std::vector<uint8_t> pin;
   if (std::string(argv[1]) != "-" && (!decode(argv[1], pin) || pin.size() != 32))
     return 2;
   const auto now = std::strtoll(argv[2], nullptr, 10);
   const auto payload_limit = static_cast<size_t>(std::strtoul(argv[3], nullptr, 10));
-  unsigned remaining = argc == 5 ? std::strtoul(argv[4], nullptr, 10) : 0;
+  const unsigned polls = argc >= 5 ? std::strtoul(argv[4], nullptr, 10) : 0;
+  const unsigned refresh_on_poll = argc == 6 ? std::strtoul(argv[5], nullptr, 10) : 0;
+  unsigned poll_number = 0;
   AuthSession session;
   FrameWriter writer;
   std::array<uint8_t, 8192> buffer;
@@ -102,13 +114,14 @@ int main(int argc, char **argv) {
   while (ok) {
     if (session.ready() && !session.polling()) {
       if (auto *result = session.poll_result())
-        emit_snapshot(*result, session.firmware());
-      if (remaining == 0) {
+        emit_snapshot(*result, session, refresh_on_poll != 0);
+      if (poll_number == polls) {
         emit("READY", session.fingerprint(), 32);
         return 0;
       }
-      --remaining;
-      if (!session.start_poll())
+      ++poll_number;
+      const bool refresh_names = refresh_on_poll != 0 && (poll_number == 1 || poll_number == refresh_on_poll);
+      if (!session.start_poll(refresh_names))
         return 2;
     } else if (!session.ready() && session.fingerprint() != nullptr) {
       std::fputs("A fingerprint was exposed before verified device info\n", stderr);

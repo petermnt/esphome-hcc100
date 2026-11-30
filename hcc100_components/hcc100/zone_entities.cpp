@@ -4,6 +4,9 @@
 #include <optional>
 
 #include "esphome/core/controller_registry.h"
+#ifdef USE_HCC100_AUTO_NAMES
+#include "esphome/core/application.h"
+#endif
 #include "polling.h"
 
 namespace esphome::hcc100 {
@@ -50,9 +53,43 @@ void publish_system(const SystemEntities &entities, const SystemReading &system)
 
 }  // namespace
 
+#ifdef USE_HCC100_AUTO_NAMES
+bool ZoneEntities::apply_zone_names_() {
+  bool changed = false;
+  for (size_t i = 0; i < zones_.size(); ++i) {
+    if (!names_.known(i) || devices_[i] == nullptr)
+      continue;
+    auto label = names_.display_name(i, controller_->get_name());
+    if (label != display_names_[i]) {
+      display_names_[i] = std::move(label);
+      devices_[i]->set_name(display_names_[i].c_str());
+      changed = true;
+    }
+    const auto bit = static_cast<uint8_t>(1U << i);
+    if (registered_ & bit)
+      continue;
+    // Codegen configures these entities, reserves registry space, and sets their
+    // stable slot/metric keys. Expose them only once their device has a name.
+    const auto &z = zones_[i];
+    for (auto *entity : {z.temperature, z.setpoint, z.demand, z.open_count, z.assigned_mask, z.open_mask, z.closed_mask})
+      App.register_sensor(entity);
+    for (auto *entity : {z.outputs_open, z.masks_consistent})
+      App.register_binary_sensor(entity);
+    registered_ |= bit;
+    changed = true;
+  }
+  return changed;
+}
+#endif
+
 void ZoneEntities::publish(const PollSnapshot &snapshot) {
-  for (size_t index = 0; index < zones_.size(); ++index)
+  for (size_t index = 0; index < zones_.size(); ++index) {
+#ifdef USE_HCC100_AUTO_NAMES
+    if (!(registered_ & (1U << index)))
+      continue;
+#endif
     publish_zone(zones_[index], snapshot.zones[index]);
+  }
   publish_system(system_, snapshot.system);
 }
 

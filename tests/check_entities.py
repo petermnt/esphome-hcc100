@@ -1,21 +1,57 @@
-"""Check the device IDs and entity bindings actually compiled into the example."""
+"""Check actual ESPHome code generation for both package install modes."""
 
-from collections import Counter
+import argparse
 from pathlib import Path
 import re
-import sys
 
 
 def main():
-    code = Path(sys.argv[1]).read_text()
-    expected = {"hcc100_controller": 9, "hcc100_zone_1": 9, "hcc100_zone_3": 9}
-    devices = re.findall(r"App\.register_device\((\w+)\);", code)
-    if set(devices) != set(expected):
-        raise SystemExit(f"Unexpected ESPHome devices: {devices}")
-    bindings = Counter(re.findall(r"->set_device_\((\w+)\);", code))
-    if bindings != expected:
-        raise SystemExit(f"Unexpected ESPHome entity assignments: {bindings}")
-    print("Verified connected controller and two selected zones with their entity assignments.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("auto", "explicit"))
+    parser.add_argument("source", type=Path, help="generated src/main.cpp")
+    args = parser.parse_args()
+    code = args.source.read_text()
+    automatic = args.mode == "auto"
+    zones = range(1, 9) if automatic else (1, 3)
+    controller = "hcc100_controller"
+    devices = {controller, *(f"hcc100_zone_{n}" for n in zones)}
+    assert set(re.findall(r"App\.register_device\((\w+)\);", code)) == devices
+    assert ("->set_auto_names(hcc100_controller);" in code) == automatic
+    slot_devices = re.findall(r"->set_zone_device\((\d+), (\w+)\);", code)
+    assert slot_devices == ([(str(n), f"hcc100_zone_{n}") for n in zones] if automatic else [])
+    if not automatic:
+        assert 'hcc100_zone_1->set_name("Living room");' in code
+        assert 'hcc100_zone_3->set_name("Hall");' in code
+
+    bindings = dict(re.findall(r"(\w+)->set_device_\((\w+)\);", code))
+    decimals = dict(re.findall(r"(\w+)->set_accuracy_decimals\((\d+)\);", code))
+    registered = set(re.findall(r"App\.register_(?:binary_sensor|sensor|text_sensor)\((\w+),", code))
+    deferred = set(re.findall(r"(\w+)->configure_entity_\(", code))
+    groups = re.findall(r"->set_(?:system|zone)_entities\((?:(\d+), )?hcc100::\w+\{([^}]+)\}\);", code)
+    assert len(groups) == len(devices)
+    assert {number for number, _ in groups} == {"", *(str(n) for n in zones)}
+
+    for number, initializer in groups:
+        device = f"hcc100_zone_{number}" if number else controller
+        fields = dict(re.findall(r"\.(\w+) = (\w+),", initializer))
+        assert len(fields) == 9, device
+        entities = set(fields.values())
+        assert entities == {var for var, bound in bindings.items() if bound == device}, device
+        if automatic and number:
+            assert entities <= deferred and entities.isdisjoint(registered), device
+        else:
+            assert entities <= registered and entities.isdisjoint(deferred), device
+
+        if number:
+            expected = {"temperature": "1", "setpoint": "1", "demand": "0"}
+        else:
+            expected = {
+                "heat_demand": "0", "cool_demand": "0", "supply_setpoint": "1",
+                "max_supply_temp": "1", "supply_temp": "1", "outdoor_temp": "1",
+            }
+        for field, precision in expected.items():
+            assert decimals.get(fields[field]) == precision, f"{device}.{field} precision"
+    print(f"Verified {args.mode} registration, device bindings and display precision.")
 
 
 if __name__ == "__main__":

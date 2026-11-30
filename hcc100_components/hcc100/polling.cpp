@@ -37,16 +37,25 @@ std::optional<int> ZonePoll::Parameter::integer_in_range(int low, int high) cons
 
 void ZonePoll::reset() {
   names_ = {};
+  scheduled_name_reads_ = false;
+  names_rejected_ = false;
   snapshot_ = {};
   group_ = Group::IDLE;
 }
 
-void ZonePoll::begin() {
+void ZonePoll::begin(bool refresh_names) {
   snapshot_ = {};
   zone_id_ = 1;
   rejected_ = false;
-  group_ = std::any_of(names_.begin(), names_.end(), [](const auto &n) { return n.has_value(); })
-               ? Group::ASSIGNMENT : Group::NAMES;
+  if (refresh_names) {
+    scheduled_name_reads_ = true;
+    names_ = {};
+  }
+  // Automatic naming controls when to retry, including after an empty response.
+  // Without that schedule, follow the Python reader's retry-until-named behavior.
+  const bool need_names = refresh_names ||
+      (!scheduled_name_reads_ && std::none_of(names_.begin(), names_.end(), [](const auto &n) { return n.has_value(); }));
+  group_ = need_names ? Group::NAMES : Group::ASSIGNMENT;
   values_ = {};
 }
 
@@ -89,7 +98,6 @@ void ZonePoll::accept_names(JsonObjectConst item) {
     return;
   auto zone_ids = item["ZoneID"].as<JsonArrayConst>();
   auto names = item["ZoneName"].as<JsonArrayConst>();
-  names_ = {};
   auto name = names.begin();
   for (JsonVariantConst id : zone_ids) {
     if (name == names.end())
@@ -134,9 +142,10 @@ void ZonePoll::next_zone() {
 }
 
 bool ZonePoll::reject_optional_group() {
-  // The upper range of controller parameters varies with hardware/firmware.
+  // Room labels and the upper range of controller parameters can be unavailable.
   // Wait for this request's Complete before the next write on the shared cipher.
-  if (group_ < Group::STATUS || group_ > Group::SUPPLY)
+  const bool optional_names = group_ == Group::NAMES && scheduled_name_reads_;
+  if (!optional_names && (group_ < Group::STATUS || group_ > Group::SUPPLY))
     return false;
   rejected_ = true;
   return true;
@@ -144,6 +153,10 @@ bool ZonePoll::reject_optional_group() {
 
 bool ZonePoll::finish_request() {
   if (group_ == Group::NAMES) {
+    names_rejected_ = rejected_;
+    if (rejected_)
+      names_ = {};  // Discard even a partially delivered, explicitly rejected name response.
+    rejected_ = false;
     group_ = Group::ASSIGNMENT;
     return true;
   }

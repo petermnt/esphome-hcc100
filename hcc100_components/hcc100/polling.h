@@ -38,12 +38,14 @@ struct PollSnapshot {
 class ZonePoll {
  public:
   void reset();
-  void begin();
+  void begin(bool refresh_names);
   bool make_request(std::vector<uint8_t> &payload) const;
   void accept(JsonObjectConst item);
   bool reject_optional_group();
   bool finish_request();
   const PollSnapshot *result() const { return group_ == Group::DONE ? &snapshot_ : nullptr; }
+  const std::array<std::optional<std::string>, 8> &controller_zone_names() const { return names_; }
+  bool zone_names_rejected() const { return names_rejected_; }
 
  private:
   enum class Group { IDLE, NAMES, ASSIGNMENT, TEMPERATURE, OPEN, CLOSED, STATUS, SENSORS, SUPPLY, DONE };
@@ -61,6 +63,8 @@ class ZonePoll {
   Group group_{Group::IDLE};
   unsigned zone_id_{1};
   bool rejected_{};
+  bool scheduled_name_reads_{};
+  bool names_rejected_{};
   std::array<std::optional<std::string>, 8> names_;
   std::array<Parameter, 4> values_{};
   PollSnapshot snapshot_{};

@@ -8,6 +8,10 @@
 #include <nvs.h>
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
+#if defined(USE_HCC100_AUTO_NAMES) && defined(USE_API)
+#include "esphome/components/api/api_connection.h"
+#include "esphome/components/api/api_server.h"
+#endif
 
 namespace esphome::hcc100 {
 using esp32_ble_tracker::ClientState;
@@ -17,6 +21,10 @@ static constexpr uint32_t ATTEMPT_MS = 50000;
 static constexpr uint32_t RETRY_MS = 3000;
 static constexpr uint32_t CANCEL_TIMEOUT_MS = 10000;
 static constexpr uint32_t READ_TIMEOUT_MS = 20000;
+#ifdef USE_HCC100_AUTO_NAMES
+static constexpr uint32_t NAME_REFRESH_MS = 300000;
+static constexpr const char *NAMES_NAMESPACE = "hcc100_names";
+#endif
 
 // ESP32 starts at the Unix epoch before a network/RTC source sets the clock.
 // Certificate validity is separately checked against actual UTC in AuthCrypto.
@@ -28,9 +36,85 @@ void Hcc100::setup() {
   std::snprintf(this->nvs_key_, sizeof(this->nvs_key_), "%012llx",
                 static_cast<unsigned long long>(this->get_address()));
   this->pin_store_ok_ = this->load_pin_();
+#ifdef USE_HCC100_AUTO_NAMES
+  this->restore_zone_names_();
+#endif
   this->idle_status_();
   this->set_interval("clock", 1000, [this]() { this->idle_status_(); });
 }
+
+#ifdef USE_HCC100_AUTO_NAMES
+void Hcc100::restore_zone_names_() {
+  nvs_handle_t handle;
+  auto err = nvs_open(NAMES_NAMESPACE, NVS_READONLY, &handle);
+  if (err == ESP_OK) {
+    std::array<uint8_t, ZoneNames::MAX_BLOB_SIZE> data;
+    size_t size = data.size();
+    err = nvs_get_blob(handle, this->nvs_key_, data.data(), &size);
+    nvs_close(handle);
+    if (err == ESP_OK && this->names_.decode(data.data(), size)) {
+      this->apply_zone_names_();
+      return;
+    }
+  }
+  if (err != ESP_ERR_NVS_NOT_FOUND)
+    ESP_LOGW(TAG, "Could not restore room names; waiting for controller discovery");
+}
+
+bool Hcc100::save_zone_names_() {
+  nvs_handle_t handle;
+  if (nvs_open(NAMES_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK)
+    return false;
+  const auto data = this->names_.encode();
+  auto err = nvs_set_blob(handle, this->nvs_key_, data.data(), data.size());
+  if (err == ESP_OK)
+    err = nvs_commit(handle);
+  nvs_close(handle);
+  return err == ESP_OK;
+}
+
+void Hcc100::update_zone_names_(const PollSnapshot &snapshot) {
+  const auto &reported = this->auth_.controller_zone_names();
+  const bool rejected = this->reading_names_ && this->auth_.zone_names_rejected();
+  const bool retry_before_fallback = rejected && !this->last_name_read_rejected_;
+  if (this->reading_names_)
+    this->last_name_read_rejected_ = rejected;
+  bool changed = false;
+  for (size_t i = 0; i < snapshot.zones.size(); ++i) {
+    const bool assigned = snapshot.zones[i].assigned_mask != 0;
+    if (assigned && ((!this->names_.assigned(i) && !this->reading_names_) ||
+                     (!this->names_.known(i) && retry_before_fallback))) {
+      // Fetch a newly assigned room's current label. Retry one rejected name
+      // request before exposing an unknown room under a numbered fallback.
+      this->refresh_names_next_ = true;
+      continue;
+    }
+    std::string_view label;
+    if (this->reading_names_ && reported[i])
+      label = *reported[i];
+    changed |= this->names_.update(i, assigned, label);
+  }
+  if (changed || (this->reading_names_ && this->names_dirty_)) {
+    this->names_dirty_ = !this->save_zone_names_();
+    if (this->names_dirty_)
+      ESP_LOGW(TAG, "Could not save room names; will retry");
+  }
+  if (!changed || !this->apply_zone_names_())
+    return;
+  ESP_LOGI(TAG, "Room inventory updated");
+#ifdef USE_API
+  // HA fetches DeviceInfo and the entity list on each API connection. Refresh
+  // that inventory once for the whole poll; the HCC100 BLE client stays up.
+  for (const auto &client : api::global_api_server->active_clients()) {
+    if (client->is_authenticated() && !client->is_marked_for_removal() &&
+        std::string_view(client->get_name()).starts_with("Home Assistant ")) {
+      if (!client->send_message(api::DisconnectRequest{}))
+        client->on_fatal_error();
+    }
+  }
+#endif
+}
+#endif
 
 bool Hcc100::load_pin_() {
   if (this->explicit_pin_) {
@@ -211,7 +295,16 @@ void Hcc100::stop_polling_() {
 void Hcc100::start_poll_() {
   if (this->phase_ != Phase::READY)
     return;
-  if (!this->auth_.start_poll()) {
+  bool refresh_names = false;
+#ifdef USE_HCC100_AUTO_NAMES
+  this->reading_names_ = this->refresh_names_next_ || millis() - this->names_checked_ms_ >= NAME_REFRESH_MS;
+  if (this->reading_names_) {
+    this->names_checked_ms_ = millis();
+    this->refresh_names_next_ = false;
+    refresh_names = true;
+  }
+#endif
+  if (!this->auth_.start_poll(refresh_names)) {
     this->fail_(this->auth_.error());
     return;
   }
@@ -230,9 +323,16 @@ void Hcc100::finish_exchange_() {
     this->phase_ = Phase::READY;
     this->status_("Authenticated");
     this->publish_firmware(this->auth_.firmware());
+#ifdef USE_HCC100_AUTO_NAMES
+    this->refresh_names_next_ = true;
+    this->last_name_read_rejected_ = false;
+#endif
     this->start_poll_();
   } else if (this->phase_ == Phase::POLL && this->auth_.poll_result() != nullptr) {
     this->cancel_timeout("read_deadline");
+#ifdef USE_HCC100_AUTO_NAMES
+    this->update_zone_names_(*this->auth_.poll_result());
+#endif
     this->publish(*this->auth_.poll_result());
     this->phase_ = Phase::READY;
     const uint32_t elapsed = millis() - this->poll_started_ms_;

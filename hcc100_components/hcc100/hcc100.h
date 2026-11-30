@@ -39,6 +39,16 @@ class Hcc100 : public esp32_ble_client::BLEClientBase, public ZoneEntities {
   void stop_polling_();
   bool load_pin_();
   bool save_pin_();
+#ifdef USE_HCC100_AUTO_NAMES
+  void restore_zone_names_();
+  void update_zone_names_(const PollSnapshot &snapshot);
+  bool save_zone_names_();
+  uint32_t names_checked_ms_{};
+  bool refresh_names_next_{true};
+  bool reading_names_{};
+  bool last_name_read_rejected_{};
+  bool names_dirty_{};
+#endif
 
   Phase phase_{Phase::WAIT};
   bool cooldown_{false};

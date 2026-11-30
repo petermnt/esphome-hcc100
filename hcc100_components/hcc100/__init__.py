@@ -13,6 +13,7 @@ from esphome.components import (
 )
 from esphome.const import CONF_ID, CONF_MAC_ADDRESS, ENTITY_CATEGORY_DIAGNOSTIC
 from esphome.core import TimePeriod
+from esphome.core.config import Device
 
 from .entities import ZONE_SCHEMA, setup_entities, validate_entities
 
@@ -37,7 +38,8 @@ CONFIG_SCHEMA = cv.All(
                 cv.positive_time_period_milliseconds,
                 cv.Range(min=TimePeriod(seconds=15), max=TimePeriod(seconds=300)),
             ),
-            cv.Optional("controller_device"): cv.string_strict,
+            cv.Optional("controller_device"): cv.use_id(Device),
+            cv.Optional("auto_zone_names", default=False): cv.boolean,
             cv.Optional("zones", default=[]): cv.ensure_list(ZONE_SCHEMA),
             cv.Optional("certificate_sha256"): fingerprint,
             cv.Optional("pairing_status"): text_sensor.text_sensor_schema(

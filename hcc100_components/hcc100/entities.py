@@ -6,6 +6,7 @@ from esphome.components import binary_sensor, sensor, text_sensor
 from esphome.const import (
     CONF_DEVICE_ID,
     CONF_DISABLED_BY_DEFAULT,
+    CONF_ID,
     CONF_NAME,
     DEVICE_CLASS_TEMPERATURE,
     ENTITY_CATEGORY_DIAGNOSTIC,
@@ -13,17 +14,18 @@ from esphome.const import (
     UNIT_CELSIUS,
     UNIT_PERCENT,
 )
+from esphome.core import CORE
 
 TEMP = dict(
     unit_of_measurement=UNIT_CELSIUS,
     device_class=DEVICE_CLASS_TEMPERATURE,
-    accuracy_decimals=2,
+    accuracy_decimals=1,
 )
 MEASURED_TEMP = dict(**TEMP, state_class=STATE_CLASS_MEASUREMENT)
 PERCENT = dict(
     unit_of_measurement=UNIT_PERCENT,
     state_class=STATE_CLASS_MEASUREMENT,
-    accuracy_decimals=2,
+    accuracy_decimals=0,
 )
 CODE = dict(entity_category=ENTITY_CATEGORY_DIAGNOSTIC, accuracy_decimals=0)
 
@@ -78,6 +80,8 @@ def make_entities(device_id, descriptions):
 
 
 def validate_entities(config):
+    if config["auto_zone_names"] and "controller_device" not in config:
+        raise cv.Invalid("auto_zone_names requires controller_device")
     if "controller_device" in config:
         config["system_sensors"] = make_entities(config["controller_device"], SYSTEM)
     seen = set()
@@ -86,14 +90,31 @@ def validate_entities(config):
         if number in seen:
             raise cv.Invalid(f"HCC100 zone {number} is listed multiple times")
         seen.add(number)
-        zone["sensors"] = make_entities(f"hcc100_zone_{number}", ZONE)
+        zone[CONF_DEVICE_ID] = cv.sub_device_id(f"hcc100_zone_{number}")
+        zone["sensors"] = make_entities(zone[CONF_DEVICE_ID], ZONE)
     return config
 
 
-async def entity_group(type_name, entities):
+async def deferred_zone_sensor(config, binary):
+    # Build normal entity metadata and reserve a registry slot at compile time.
+    # The C++ reader registers this sensor once its zone has been identified.
+    var = cg.new_Pvariable(config[CONF_ID])
+    if binary:
+        CORE.register_platform_component("binary_sensor", var)
+        await binary_sensor.setup_binary_sensor_core_(var, config)
+    else:
+        CORE.register_platform_component("sensor", var)
+        await sensor.setup_sensor_core_(var, config)
+    return var
+
+
+async def entity_group(type_name, entities, *, defer_registration=False):
     members = []
     for key, entity in entities.items():
-        if key in ("outputs_open", "masks_consistent"):
+        binary = key in ("outputs_open", "masks_consistent")
+        if defer_registration:
+            var = await deferred_zone_sensor(entity, binary)
+        elif binary:
             var = await binary_sensor.new_binary_sensor(entity)
         elif key == "firmware":
             var = await text_sensor.new_text_sensor(entity)
@@ -104,9 +125,17 @@ async def entity_group(type_name, entities):
 
 
 async def setup_entities(var, config):
+    auto_names = config["auto_zone_names"]
+    if auto_names:
+        cg.add_define("USE_HCC100_AUTO_NAMES")
+        controller = await cg.get_variable(config["controller_device"])
+        cg.add(var.set_auto_names(controller))
     if "system_sensors" in config:
         group = await entity_group("SystemEntities", config["system_sensors"])
         cg.add(var.set_system_entities(group))
     for zone in config["zones"]:
-        group = await entity_group("ZoneSensors", zone["sensors"])
+        group = await entity_group("ZoneSensors", zone["sensors"], defer_registration=auto_names)
+        if auto_names:
+            device = await cg.get_variable(zone[CONF_DEVICE_ID])
+            cg.add(var.set_zone_device(zone["number"], device))
         cg.add(var.set_zone_entities(zone["number"], group))

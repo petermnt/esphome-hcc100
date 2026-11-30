@@ -26,7 +26,7 @@ def load_controller():
 controller = load_controller()
 
 
-async def native_connect(peer, pin=None, now=None, *, polls=0, snapshots=None):
+async def native_connect(peer, pin=None, now=None, *, polls=0, snapshots=None, refresh_on_poll=0):
     """Relay synthetic GATT writes and notifications, including individual RCP fragments."""
     binary = os.environ["HCC100_AUTH_DRIVER"]
     now = now or datetime.now(UTC)
@@ -36,6 +36,7 @@ async def native_connect(peer, pin=None, now=None, *, polls=0, snapshots=None):
         str(int(now.timestamp())),
         str(peer.payload_limit),
         str(polls),
+        str(refresh_on_poll),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
     )

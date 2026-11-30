@@ -7,6 +7,10 @@
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/text_sensor/text_sensor.h"
+#ifdef USE_HCC100_AUTO_NAMES
+#include "esphome/core/device.h"
+#include "zone_names.h"
+#endif
 
 namespace esphome::hcc100 {
 
@@ -43,6 +47,22 @@ class ZoneEntities {
   void publish(const PollSnapshot &snapshot);
   void publish_firmware(const std::string &version);
   void invalidate();
+
+#ifdef USE_HCC100_AUTO_NAMES
+  void set_auto_names(Device *controller) { controller_ = controller; }
+  void set_zone_device(uint8_t number, Device *device) { devices_[number - 1] = device; }
+
+ protected:
+  bool apply_zone_names_();
+  ZoneNames names_;
+
+ private:
+  Device *controller_{};
+  std::array<Device *, 8> devices_{};
+  // Device holds a borrowed const char*. Keep its storage alive through API enumeration.
+  std::array<std::string, 8> display_names_;
+  uint8_t registered_{};
+#endif
 
  private:
   std::array<ZoneSensors, 8> zones_{};

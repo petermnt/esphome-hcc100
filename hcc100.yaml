@@ -35,4 +35,5 @@ hcc100:
   pairing_status:
     name: HCC100 Pairing Status
   controller_device: hcc100_controller
+  auto_zone_names: ${ hcc100_zones is not defined }
   zones: ${hcc100_effective_zones}

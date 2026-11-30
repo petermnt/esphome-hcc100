@@ -88,6 +88,87 @@ async def test_two_snapshots_one_session(monkeypatch, limit):
 
 
 @pytest.mark.asyncio
+async def test_zone_names_refresh_in_the_same_session(monkeypatch):
+    peer = controller.FakeTransport()
+
+    def mutate(cmd, body):
+        if cmd["Cmd"] != "GetName":
+            return
+        assert cmd["ZoneID"] == list(range(1, 9))
+        name_request = sum(c["Cmd"] == "GetName" for c in peer.commands)
+        if name_request == 1:
+            body["Cfg"][0].update(ZoneID=[1, 8], ZoneName=["Study", "Workshop"])
+        else:
+            # The active zone now lacks a label. Two reply items carry other room names.
+            body["Cfg"][:1] = [
+                {"Cmd": "GetName", "ZoneID": [7], "ZoneName": [""]},
+                {"Cmd": "GetName", "ZoneID": [8], "ZoneName": ["Atelier étage"]},
+            ]
+
+    change_replies(monkeypatch, peer, mutate)
+    results = []
+    kind, _ = await native_connect(peer, polls=4, snapshots=results, refresh_on_poll=3)
+    assert kind == "ready"
+    assert len(peer.client_points) == 1
+    assert sum(cmd["Cmd"] == "GetName" for cmd in peer.commands) == 2
+    assert [result["zones"][0]["name"] for result in results] == ["Study", "Study", "Zone 1", "Zone 1"]
+    first = ["Study", None, None, None, None, None, None, "Workshop"]
+    refreshed = [None, None, None, None, None, None, "", "Atelier étage"]
+    assert [result["controller_zone_names"] for result in results] == [first, first, refreshed, refreshed]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed_read", [1, 2])
+@pytest.mark.parametrize("rejected", [False, True])
+async def test_unavailable_scheduled_names_keep_polling(monkeypatch, failed_read, rejected):
+    peer = controller.FakeTransport()
+
+    def mutate(cmd, body):
+        if cmd["Cmd"] != "GetName":
+            return
+        if sum(c["Cmd"] == "GetName" for c in peer.commands) == failed_read:
+            items = []
+            if rejected:
+                # A partial label accompanying the error must not escape the failed read.
+                items = [{"Cmd": "GetName", "ZoneID": [1], "ZoneName": ["Partial"]}, {"Cmd": "Error"}]
+            body["Cfg"] = [*items, {"Cmd": "Complete"}]
+        else:
+            body["Cfg"][0].update(ZoneID=[1], ZoneName=["Office"])
+
+    change_replies(monkeypatch, peer, mutate)
+    results = []
+    kind, _ = await native_connect(peer, polls=4, snapshots=results, refresh_on_poll=3)
+    assert kind == "ready" and len(peer.client_points) == 1
+    assert sum(c["Cmd"] == "GetName" for c in peer.commands) == 2
+    assert len(results) == 4
+    for index, result in enumerate(results):
+        failed = index // 2 + 1 == failed_read
+        assert result["zone_names_rejected"] == (failed and rejected)
+        assert result["controller_zone_names"][0] == (None if failed else "Office")
+        assert result["zones"][0]["temperature"] is not None
+
+
+@pytest.mark.asyncio
+async def test_explicit_names_preserve_reference_error_handling(monkeypatch):
+    peer = controller.FakeTransport()
+
+    def mutate(cmd, body):
+        if cmd["Cmd"] == "GetName":
+            body["Cfg"] = [{"Cmd": "Error"}, {"Cmd": "Complete"}]
+
+    change_replies(monkeypatch, peer, mutate)
+    client = Hcc100Client(peer)
+    try:
+        with pytest.raises(Hcc100Error):
+            await client.read_state()
+    finally:
+        await client.close()
+    snapshots = []
+    kind, _ = await native_connect(peer, polls=1, snapshots=snapshots)
+    assert kind == "error" and snapshots == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("system", ["partial", "absent", "invalid"])
 async def test_unavailable_values_do_not_leak_into_other_readings(monkeypatch, system):
     peer = controller.FakeTransport()

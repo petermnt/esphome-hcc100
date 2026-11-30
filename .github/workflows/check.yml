@@ -23,6 +23,10 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror tests/test_framing.cpp hcc100_components/hcc100/framing.cpp -o /tmp/hcc100-framing-test
           /tmp/hcc100-framing-test
           python tests/check_framing.py /tmp/hcc100-framing-test
+      - name: Check zone names and persistent cache
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror tests/test_zone_names.cpp hcc100_components/hcc100/zone_names.cpp -o /tmp/hcc100-names-test
+          /tmp/hcc100-names-test
       - name: Check out the ArduinoJson version used by ESPHome 2026.11.1
         uses: actions/checkout@v4
         with:
@@ -40,13 +44,22 @@ jobs:
   firmware:
     runs-on: ubuntu-latest
     container: ghcr.io/esphome/esphome:2026.11.1
+    strategy:
+      matrix:
+        include:
+          - mode: auto
+            config: examples/esp32-auto.yaml
+            node: hcc100-auto
+          - mode: explicit
+            config: examples/esp32.yaml
+            node: hcc100-example
     env:
       ESPHOME_BUILD_PATH: /tmp/hcc100-ci-build
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: esphome config examples/esp32.yaml
-      - run: esphome compile examples/esp32.yaml
-      - name: Verify configured ESPHome devices and entity assignments
-        run: python3 tests/check_entities.py /tmp/hcc100-ci-build/hcc100-example/src/main.cpp
+      - name: Compile firmware
+        run: esphome compile ${{ matrix.config }}
+      - name: Verify device registration, entity assignments and display precision
+        run: python3 tests/check_entities.py ${{ matrix.mode }} /tmp/hcc100-ci-build/${{ matrix.node }}/src/main.cpp

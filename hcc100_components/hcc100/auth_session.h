@@ -23,9 +23,12 @@ class AuthSession {
   bool receive(MessageType type, const uint8_t *data, size_t size);
   bool take_output(MessageType &type, std::vector<uint8_t> &payload);
   bool ready() const { return phase_ == Phase::READY || polling(); }
-  bool start_poll();
+  bool start_poll(bool refresh_names = false);
   bool polling() const { return phase_ == Phase::POLLING; }
   const PollSnapshot *poll_result() const { return phase_ == Phase::READY ? poll_.result() : nullptr; }
+  // Latest GetName values, including unassigned slots; absent values have no synthetic display name.
+  const auto &controller_zone_names() const { return poll_.controller_zone_names(); }
+  bool zone_names_rejected() const { return poll_.zone_names_rejected(); }
   const std::string &firmware() const { return firmware_; }
   // Enrollment must persist this fingerprint only after the encrypted model check.
   const uint8_t *fingerprint() const { return ready() ? crypto_.fingerprint() : nullptr; }
