@@ -163,7 +163,9 @@ void Hcc100::set_state(ClientState state) {
           this->get_gattc_if() != ESP_GATT_IF_NONE)
         this->set_state(ClientState::DISCOVERED);
     });
-  } else if (state == ClientState::DISCONNECTING) {
+  } else if (state == ClientState::DISCONNECTING && this->phase_ != Phase::OPEN) {
+    // If the physical link dropped before GATT OPEN, keep the window and
+    // retry only after CLOSE has released the stack's resources.
     this->phase_ = Phase::TEARDOWN;
     this->cancel_timeout("handshake");
     this->cancel_timeout("open_retry");
@@ -235,16 +237,22 @@ bool Hcc100::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc
   if (event == ESP_GATTC_OPEN_EVT && this->state() != ClientState::CONNECTING) {
     if (gattc_if != this->get_gattc_if() || !this->check_addr(param->open.remote_bda))
       return false;
-    // A successful open can arrive after cancellation has already timed out.
-    // Close our own late link without touching an established session.
-    if ((this->state() == ClientState::IDLE || this->state() == ClientState::DISCOVERED) &&
-        (param->open.status == ESP_GATT_OK || param->open.status == ESP_GATT_ALREADY_OPEN)) {
+    if ((this->state() != ClientState::IDLE && this->state() != ClientState::DISCOVERED) ||
+        (param->open.status != ESP_GATT_OK && param->open.status != ESP_GATT_ALREADY_OPEN))
+      return true;
+    if (this->phase_ == Phase::OPEN) {
+      // Some stack-level open submission errors are followed by a successful
+      // OPEN callback. Our pairing window is still active, so accept it.
+      this->cancel_timeout("open_retry");
+      this->set_state(ClientState::CONNECTING);
+    } else {
+      // A successful open can also arrive after cancellation timed out.
       this->conn_id_ = param->open.conn_id;
       this->set_disconnecting_();
       if (esp_ble_gattc_close(gattc_if, param->open.conn_id) != ESP_OK)
         ESP_LOGW(TAG, "Could not submit close for late GATT open");
+      return true;
     }
-    return true;
   }
   if (!BLEClientBase::gattc_event_handler(event, gattc_if, param))
     return false;
