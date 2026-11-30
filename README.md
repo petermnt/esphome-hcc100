@@ -6,26 +6,29 @@ After authenticating, the ESP32 polls the controller on the same encrypted conne
 
 ## Load the development package
 
-Add the package to an ESP32 node with Wi-Fi or Ethernet and the ESPHome API enabled. On a new installation, this is the entire HCC100 configuration.
+Add the package to a Bluetooth Low Energy-capable ESP32 node with Wi-Fi or Ethernet and the ESPHome API enabled. On a new installation, this is the entire HCC100 configuration.
 
 ```yaml
 packages:
   hcc100: github://petermnt/esphome-hcc100/hcc100.yaml@dev
 ```
 
+To keep using a particular version of the HCC100 package, replace `dev` with the full commit SHA you tested.
+
 The package uses one BLE client slot and supplies an SNTP clock so the ESP32 can check the certificate dates even while Home Assistant is down. For a dedicated reader that should stay up through long Home Assistant outages, set `reboot_timeout: 0s` under the node’s existing `api:` configuration. ESPHome otherwise defaults to restarting the node after 15 minutes without an API client. [ESPHome API settings](https://esphome.io/components/api/#configuration-variables)
 
 ### How rooms appear in Home Assistant
 
-The first authenticated poll reads the assigned rooms and their names. A controller room named `Bedroom` becomes a device named **HCC100 Bedroom** with a **Temperature** entity, typically `sensor.hcc100_bedroom_temperature` on a fresh installation. Home Assistant generates the entity ID using its naming settings. Temperatures and setpoints have one decimal place and demand percentages have none.
+With the default configuration, the first authenticated poll reads the assigned rooms and their names. A controller room named `Bedroom` becomes a device named **HCC100 Bedroom** with a **Temperature** entity, typically `sensor.hcc100_bedroom_temperature` on a fresh installation. The optional `hcc100_controller_name` substitution changes the controller name and the prefix for automatically named rooms. Home Assistant generates the entity ID using its naming settings. Temperatures and setpoints have one decimal place and demand percentages have none.
 
-The package reserves eight ESPHome device slots. Home Assistant can show an empty **Zone N** device for a slot before discovery or while it is unused. The ESP32 exposes the measurement entities when it first sees that slot assigned. An assigned room with no usable name gets **HCC100 Zone N**. Duplicate room names are distinguished by zone number. Once discovered, a room keeps its device and entities if its outputs are later unassigned. Its measurements then become unknown.
+Automatic room discovery reserves eight zone devices. Home Assistant can show an empty **Zone N** device for a slot before discovery or while it is unused. The ESP32 exposes the measurement entities when it first sees that slot assigned. An assigned room with no usable name gets **HCC100 Zone N**. Duplicate room names are distinguished by zone number. Once discovered, a room keeps its device and entities if its outputs are later unassigned. Its measurements then become unknown.
 
-The ESP32 checks assignments every poll and room labels every five minutes. When it discovers or renames a room, it briefly reconnects Home Assistant's native API client so HA reads the updated inventory. The HCC100 Bluetooth session keeps polling. Names are saved on the ESP32 and restored before HA connects after a reboot. Zone numbers identify the devices, so renaming a room keeps its existing HA entity IDs and automations. A name set by the user in HA takes precedence.
+The ESP32 checks assignments every poll. In automatic mode it also checks room labels every five minutes. When it discovers or renames a room, it briefly reconnects Home Assistant's native API client so HA reads the updated inventory. The HCC100 Bluetooth session keeps polling. Names are saved on the ESP32 and restored before HA connects after a reboot. Zone numbers identify the devices, so renaming a room keeps its existing HA entity IDs and automations. A name set by the user in HA takes precedence.
 
-To expose just selected rooms or supply your own device names, add an optional list under the node’s existing `substitutions`. An empty list publishes only the controller. Explicit names are used as written.
+To expose just selected rooms or supply your own device names, add an optional list under the node’s existing `substitutions`. An empty list publishes only the controller. This creates just the listed zone devices and uses their names as written.
 
 ```yaml
+substitutions:
   hcc100_zones:
     - {number: 1, name: HCC100 Office}
     - {number: 2, name: HCC100 Bedroom}
@@ -33,11 +36,19 @@ To expose just selected rooms or supply your own device names, add an optional l
 
 **Upgrading an existing reader.** Keep an existing `hcc100_zones` list for a straightforward upgrade. To switch an existing installation to automatic discovery for the first time, disable this node’s ESPHome config entry in HA before flashing. Pair the updated ESP32, wait for **Room inventory updated** in the ESPHome log, then enable the config entry. This lets HA see the assigned rooms on its first inventory refresh and protects their registry customizations. The same procedure applies when upgrading from the older package that exposed all eight rooms by default.
 
-**Open outputs** is the current number of outputs the controller commands open in a zone. HA displays it as a whole number. If HA still shows the old number of decimal places after a firmware update, reload the node’s ESPHome entry under **Settings → Devices & services → ESPHome**. The ESP32 keeps its Bluetooth session during the reload. A display precision you chose in an individual entity’s settings takes precedence.
+### Readings, diagnostics and history
 
-An inconsistent output mask makes both output readings unknown. Each zone also has four diagnostics, disabled by default, for the assigned, open and closed output masks and whether they agree.
+**Open outputs** counts the outputs the controller commands open in a zone. **Outputs open** is a binary sensor that turns on when at least one is commanded open. Both describe commands to the actuators. Physical valve position or water flow requires separate feedback.
 
-Polling starts immediately after authentication and normally repeats every 15 seconds. The ESP32 publishes each completed scan together. Optional system measurements can be unknown while zone readings remain available. To change the cadence, set `poll_interval` under `hcc100` (for example, `30s`).
+The HCC100 reports **Assigned mask**, **Open mask** and **Closed mask**. Each bit represents one output. The ESP32 checks that each assigned output appears exactly once across the open and closed masks, and that neither mask includes an unassigned output. It publishes that check as **Masks consistent** and derives the count and binary sensor only from valid masks. Missing or inconsistent masks make both readings unknown. All four per-zone diagnostics are disabled by default. On the controller device, **Pump status** and **Heat cool mode** are range-checked numeric codes from the HCC100.
+
+Home Assistant displays **Open outputs** as a whole number. Its `measurement` state class also enables Recorder statistics. The More info graph uses five-minute minimum, maximum and time-weighted mean values when statistics are available. Hourly summaries remain available long term. For a single output, a mean of `0.4` means it was commanded open for 40% of that interval. To see recent changes, choose **Show more** or open the **Outputs open** on/off timeline. [Home Assistant statistics](https://www.home-assistant.io/docs/configuration/long-term-statistics/) · [History](https://www.home-assistant.io/integrations/history/)
+
+If HA still shows old decimal places after a firmware update, reload the node’s ESPHome entry under **Settings → Devices & services → ESPHome**. The ESP32 keeps its Bluetooth session during the reload. A display precision you chose in an individual entity’s settings takes precedence.
+
+Polling starts immediately after authentication and normally repeats every 15 seconds. The ESP32 publishes each completed scan together. Optional system measurements can be unknown while zone readings remain available. To change the cadence, set `poll_interval` under `hcc100` to a value between `15s` and `300s`.
+
+### Optional certificate pin
 
 If you already have the controller’s SHA-256 certificate fingerprint from HCC100 Local, you can pin it on the first connection. Add this at the top level of the node configuration. The value accepts 64 hex digits or 32 colon-separated hex bytes.
 
@@ -50,14 +61,14 @@ Without a configured fingerprint, the ESP32 saves the controller certificate fin
 
 ## Pair at the controller
 
-For a hardware trial, release the controller from the existing HCC100 Local reader or installer app first. Watch **HCC100 Pairing Status** in Home Assistant or the ESPHome log. Pairing runs locally on the ESP32.
+If you are moving from HCC100 Local, disable its HA config entry before pairing the ESP32. Disconnect the installer app if it is using the controller. Watch **HCC100 Pairing Status** in Home Assistant or the ESPHome log. Pairing runs locally on the ESP32.
 
 1. Wait for **Waiting for controller button**. After a cold boot the status may first say **Waiting for clock**.
 2. Press the HCC100 Bluetooth pinhole once. On first setup the ESP32 listens for an advertised name starting with `HCC100` or service UUID `0xF300`. It allows three seconds for other candidates to appear. When **Controller found - confirm on controller** appears, continue to the second press. A configured or previously saved address skips the candidate check.
 3. Press the pinhole a second time to open the controller’s connection window. The ESP32 retries a refused connection after three seconds within its original window. You do not need to press anything in Home Assistant.
 4. **Authenticating** means the ESP32 subscribed to controller notifications and started the handshake. **Authenticated** means it checked the controller certificate, negotiated fresh keys, and received a complete encrypted response identifying the model as HCC100.
 
-If the window expires or the link drops, the ESP32 clears the session and waits for the controller to advertise again. Repeat the button sequence when prompted. A fingerprint mismatch or other authentication failure is recorded in the ESPHome log. The 50 seconds is the firmware’s limit. The controller determines how long it accepts a connection. [Upstream two-press flow](https://github.com/mtshare/ha-hcc100-ble/blob/v0.1.3/custom_components/hcc100_local/config_flow.py)
+The ESP32 allows 50 seconds from **Controller found - confirm on controller** to complete the handshake. The controller determines how long it accepts a connection after the second press. If the window expires or the link drops, repeat the button sequence when prompted. A fingerprint mismatch or other authentication failure is recorded in the ESPHome log. [Upstream two-press flow](https://github.com/mtshare/ha-hcc100-ble/blob/v0.1.3/custom_components/hcc100_local/config_flow.py)
 
 After the first successful automatic pairing, the ESP32 saves the controller address and certificate fingerprint together. On future boots it waits for that same address. A Home Assistant restart leaves the ESP32's Bluetooth session running.
 
@@ -92,7 +103,7 @@ git clone --branch v7.4.3 --depth 1 https://github.com/bblanchon/ArduinoJson /tm
 sh tests/run_auth_tests.sh /tmp/hcc100-ArduinoJson/src
 ```
 
-The framing checks compare the native wire format with Python. The peer tests connect each client to the same simulated controller using separate sessions, then compare their read commands and decoded snapshots. They cover repeated polls on one connection, changes in assigned zones, missing system parameters, invalid output masks, split replies, and authentication failures.
+The [CI workflow](.github/workflows/check.yml) also checks discovery, saved controller bindings, the zone-name cache, and both example firmware configurations. The framing checks compare the native wire format with Python. The peer tests connect each client to the same simulated controller using separate sessions, then compare their read commands and decoded snapshots. They cover repeated polls on one connection, changes in assigned zones, missing system parameters, invalid output masks, split replies, and authentication failures.
 
 ## Upstream
 
