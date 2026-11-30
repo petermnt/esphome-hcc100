@@ -7,7 +7,7 @@ permissions:
 
 jobs:
   protocol:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,6 +23,19 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror tests/test_framing.cpp hcc100_components/hcc100/framing.cpp -o /tmp/hcc100-framing-test
           /tmp/hcc100-framing-test
           python tests/check_framing.py /tmp/hcc100-framing-test
+      - name: Check out the ArduinoJson version used by ESPHome 2026.11.1
+        uses: actions/checkout@v4
+        with:
+          repository: bblanchon/ArduinoJson
+          ref: 77771d3c07668e01d8f52acb03910c1110bb373f # v7.4.3
+          path: .ci/ArduinoJson
+          persist-credentials: false
+      - name: Install host Mbed TLS development files
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libmbedtls-dev
+      - name: Test the native handshake against the upstream Python controller
+        run: sh tests/run_auth_tests.sh .ci/ArduinoJson/src
 
   firmware:
     runs-on: ubuntu-latest

@@ -1,9 +1,15 @@
-# Development package for the HCC100 protocol library.
-# BLE transport and sensor entities are still under development.
 external_components:
   - source:
       type: local
       path: hcc100_components
     components: [hcc100]
 
-hcc100: {}
+esp32_ble_tracker:
+
+time:
+  - platform: sntp
+
+hcc100:
+  mac_address: ${hcc100_mac}
+  pairing_status:
+    name: HCC100 Pairing Status

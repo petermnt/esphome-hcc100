@@ -1,5 +1,57 @@
-"""HCC100 protocol library for ESPHome."""
+"""Read-only HCC100 Bluetooth client."""
 
+import re
+
+import esphome.codegen as cg
 import esphome.config_validation as cv
+from esphome.components import (
+    esp32,
+    esp32_ble,
+    esp32_ble_client,
+    esp32_ble_tracker,
+    text_sensor,
+)
+from esphome.const import CONF_ID, CONF_MAC_ADDRESS, ENTITY_CATEGORY_DIAGNOSTIC
 
-CONFIG_SCHEMA = cv.Schema({})
+AUTO_LOAD = ["esp32_ble_client", "json", "text_sensor"]
+DEPENDENCIES = ["esp32", "esp32_ble_tracker"]
+Hcc100 = cg.esphome_ns.namespace("hcc100").class_("Hcc100", esp32_ble_client.BLEClientBase)
+
+
+def fingerprint(value):
+    value = cv.string_strict(value)
+    if not re.fullmatch(r"[0-9a-f]{64}|(?:[0-9a-f]{2}:){31}[0-9a-f]{2}", value, re.I):
+        raise cv.Invalid("expected a SHA-256 certificate fingerprint (32 hex bytes)")
+    return bytes.fromhex(value.replace(":", ""))
+
+
+CONFIG_SCHEMA = cv.All(
+    cv.Schema(
+        {
+            cv.GenerateID(): cv.declare_id(Hcc100),
+            cv.Required(CONF_MAC_ADDRESS): cv.mac_address,
+            cv.Optional("certificate_sha256"): fingerprint,
+            cv.Optional("pairing_status"): text_sensor.text_sensor_schema(
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC
+            ),
+        }
+    )
+    .extend(cv.COMPONENT_SCHEMA)
+    .extend(esp32_ble_tracker.ESP_BLE_DEVICE_SCHEMA),
+    esp32_ble.consume_connection_slots(1, "hcc100"),
+)
+
+
+async def to_code(config):
+    esp32.require_mbedtls_ecp()
+    for option in ("AES_C", "ECDH_C", "ECP_C", "ECP_DP_SECP256R1_ENABLED"):
+        esp32.add_idf_sdkconfig_option("CONFIG_MBEDTLS_" + option, True)
+    var = cg.new_Pvariable(config[CONF_ID])
+    await cg.register_component(var, config)
+    await esp32_ble_tracker.register_client(var, config)
+    cg.add(var.set_address(config[CONF_MAC_ADDRESS].as_hex))
+    if "certificate_sha256" in config:
+        cg.add(var.set_configured_pin(cg.ArrayInitializer(*config["certificate_sha256"])))
+    if "pairing_status" in config:
+        sensor = await text_sensor.new_text_sensor(config["pairing_status"])
+        cg.add(var.set_status_sensor(sensor))

@@ -1,8 +1,21 @@
+substitutions:
+  hcc100_mac: "02:00:00:00:00:01"
+
 esphome:
   name: hcc100-example
 
 esp32:
   variant: esp32
+
+logger:
+
+api:
+  reboot_timeout: 0s
+
+# Example network for compile checks. Use the existing Wi-Fi config on a real node.
+wifi:
+  ssid: "example-network"
+  password: "example-password"
 
 packages:
   hcc100: !include ../hcc100.yaml

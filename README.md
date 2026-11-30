@@ -1,14 +1,17 @@
 # esphome-hcc100
 
-An ESPHome component in development for reading Resideo HCC100 underfloor heating controllers over Bluetooth. The aim is for an ESP32 to keep the authenticated controller session alive while Home Assistant restarts.
+An experimental read-only ESPHome client for the Resideo HCC100 underfloor heating controller. The ESP32 owns the Bluetooth connection and authenticates directly. Home Assistant can display pairing status through the ESPHome API and can reconnect to the ESP32 after a Core restart.
 
-The current package contains a native C++ frame reader and writer. Host tests compare the wire format against the upstream Python implementation. Controller authentication, the Bluetooth connection and sensor entities are still to be implemented.
+The development firmware authenticates and reads the encrypted controller model. Zone polling, heating entities, and an on-hardware test across a Home Assistant restart are still pending. The protocol tests use the upstream Python reader and its simulated controller.
 
-## Try the package in a development build
+## Load the development package
 
-An ESP32 node can load the development branch with this package entry.
+Add the package to an ESP32 node with network access. Set `hcc100_mac` in the node’s `secrets.yaml` to the Bluetooth address used by HCC100 Local. Keep the node’s existing Wi-Fi or Ethernet and ESPHome API configuration.
 
 ```yaml
+substitutions:
+  hcc100_mac: !secret hcc100_mac
+
 packages:
   hcc100:
     url: https://github.com/petermnt/esphome-hcc100
@@ -17,18 +20,38 @@ packages:
     refresh: 0s
 ```
 
-The example node includes the same package from the local checkout. Use ESPHome 2026.11.1 to validate and compile it. [Example configuration](examples/esp32.yaml)
+The package uses one BLE client slot and supplies an SNTP clock so the ESP32 can check the certificate dates even while Home Assistant is down. For a dedicated reader that should stay up through long Home Assistant outages, set `reboot_timeout: 0s` under the node’s existing `api:` configuration. ESPHome otherwise defaults to restarting the node after 15 minutes without an API client. [ESPHome API settings](https://esphome.io/components/api/#configuration-variables)
+
+If you already have the controller’s SHA-256 certificate fingerprint from HCC100 Local, you can pin it on the first connection. Add this at the top level of the node configuration. The value accepts 64 hex digits or 32 colon-separated hex bytes.
+
+```yaml
+hcc100:
+  certificate_sha256: !secret hcc100_certificate_sha256
+```
+
+Without a configured fingerprint, the ESP32 saves the controller certificate fingerprint to flash after a successful first authentication. Later connections must match. The saved fingerprint survives a reboot. Each new Bluetooth connection still negotiates fresh session keys.
+
+## Pair at the controller
+
+For a hardware trial, release the controller from the existing HCC100 Local reader or installer app first. Watch **HCC100 Pairing Status** in Home Assistant or the ESPHome log. Pairing runs locally on the ESP32.
+
+1. Wait for **Waiting for controller button**. After a cold boot the status may first say **Waiting for clock**.
+2. Press the HCC100 Bluetooth pinhole once. When the ESP32 sees the configured address advertise, it starts a 50-second window and displays **Controller found - confirm on controller**.
+3. Press the pinhole a second time to open the controller’s connection window. The ESP32 retries a refused connection after three seconds within its original window. You do not need to press anything in Home Assistant.
+4. **Authenticating** means the ESP32 subscribed to controller notifications and started the handshake. **Authenticated** means it checked the controller certificate, negotiated fresh keys, and received a complete encrypted response identifying the model as HCC100.
+
+If the window expires or the link drops, the ESP32 clears the session and waits for the controller to advertise again. Repeat the button sequence when prompted. A fingerprint mismatch or other authentication failure is recorded in the ESPHome log. The 50 seconds is the firmware’s limit. The controller determines how long it accepts a connection. [Upstream two-press flow](https://github.com/mtshare/ha-hcc100-ble/blob/v0.1.3/custom_components/hcc100_local/config_flow.py)
+
+## Develop from a local checkout
+
+The example uses a placeholder address and test network and includes the package from the checkout. These commands build firmware without contacting a controller. [Example node configuration](examples/esp32.yaml)
 
 ```sh
 esphome config examples/esp32.yaml
 esphome compile examples/esp32.yaml
 ```
 
-The example requires no credentials. The current milestone can be tested entirely on a development machine.
-
-## Run the protocol tests
-
-Run these commands in the repository root with a Python 3.13+ virtual environment active and a C++17 compiler available.
+CI uses ESPHome 2026.11.1. To run the protocol tests, use a Python 3.13+ virtual environment, a C++17 compiler, Mbed TLS development headers and libraries (Ubuntu 24.04 package `libmbedtls-dev`), and the ArduinoJson 7.4.3 headers.
 
 ```sh
 git submodule update --init tests/reference
@@ -37,10 +60,12 @@ python -m pytest -q tests/reference/tests
 c++ -std=c++17 -Wall -Wextra -Werror tests/test_framing.cpp hcc100_components/hcc100/framing.cpp -o /tmp/hcc100-framing-test
 /tmp/hcc100-framing-test
 python tests/check_framing.py /tmp/hcc100-framing-test
+git clone --branch v7.4.3 --depth 1 https://github.com/bblanchon/ArduinoJson /tmp/hcc100-ArduinoJson
+sh tests/run_auth_tests.sh /tmp/hcc100-ArduinoJson/src
 ```
 
-The native tests exercise fragmentation, reassembly, sequence wraparound, malformed packets and buffer limits. The Python comparison checks the bytes the C++ writer emits for each test message.
+The framing checks compare the native wire format with Python. The authentication suite connects each client to the same simulated controller using separate sessions. It covers first-use and pinned authentication, fresh keys, small and large fragments, and rejection of invalid certificates and incomplete or incorrect encrypted replies.
 
 ## Upstream
 
-The framing implementation is adapted from mtshare’s MIT-licensed HCC100 reader. The test submodule pins v0.1.3 at `66018a79c6531092d282743b84fcd036b0947da0`. Its Python package and simulated controller run on the development machine. [Upstream reader](https://github.com/mtshare/ha-hcc100-ble/tree/66018a79c6531092d282743b84fcd036b0947da0) · [License](LICENSE)
+The protocol is adapted from mtshare’s MIT-licensed HCC100 reader. The test submodule pins v0.1.3 at `66018a79c6531092d282743b84fcd036b0947da0`. [Upstream reader](https://github.com/mtshare/ha-hcc100-ble/tree/66018a79c6531092d282743b84fcd036b0947da0) · [License](LICENSE)

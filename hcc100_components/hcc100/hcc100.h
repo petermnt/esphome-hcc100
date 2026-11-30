@@ -1,0 +1,59 @@
+#pragma once
+
+#include <array>
+#include <vector>
+
+#include "auth_session.h"
+#include "framing.h"
+#include "esphome/components/esp32_ble_client/ble_client_base.h"
+#include "esphome/components/text_sensor/text_sensor.h"
+
+namespace esphome::hcc100 {
+
+class Hcc100 : public esp32_ble_client::BLEClientBase {
+ public:
+  void setup() override;
+  bool parse_device(const esp32_ble_tracker::ESPBTDevice &device) override;
+  void set_state(esp32_ble_tracker::ClientState state) override;
+  bool gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
+                           esp_ble_gattc_cb_param_t *param) override;
+
+  void set_configured_pin(std::array<uint8_t, 32> pin) {
+    this->pin_ = pin;
+    this->explicit_pin_ = true;
+  }
+  void set_status_sensor(text_sensor::TextSensor *sensor) { this->status_sensor_ = sensor; }
+
+ private:
+  enum class Phase { WAIT, OPEN, DISCOVER, SUBSCRIBE, AUTH, READY, TEARDOWN };
+  void idle_status_();
+  void status_(const char *text);
+  void fail_(const char *reason);
+  void end_attempt_();
+  void subscribe_();
+  void pump_();
+  bool load_pin_();
+  bool save_pin_();
+
+  Phase phase_{Phase::WAIT};
+  bool cooldown_{false};
+  bool pin_store_ok_{false};
+  bool explicit_pin_{false};
+  bool pinned_{false};
+  bool write_pending_{false};
+  uint16_t tx_{0};
+  uint16_t rx_{0};
+  uint16_t cccd_{0};
+  text_sensor::TextSensor *status_sensor_{nullptr};
+  const char *last_status_{nullptr};
+  char nvs_key_[13]{};
+  std::array<uint8_t, 32> pin_{};
+  AuthSession auth_;
+  std::array<uint8_t, AuthSession::MAX_MESSAGE_SIZE> input_{};
+  FrameReader reader_{input_.data(), input_.size()};
+  FrameWriter writer_;
+  Frame frame_;
+  std::vector<uint8_t> outbound_;
+};
+
+}  // namespace esphome::hcc100
