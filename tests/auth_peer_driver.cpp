@@ -2,10 +2,12 @@
 #include "auth_session.h"
 #include "framing.h"
 
+#include <ArduinoJson.h>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -36,25 +38,79 @@ static void emit(const char *label, const uint8_t *data, size_t size) {
   std::putchar('\n');
 }
 
+template<typename T> static void field(JsonObject obj, const char *name, const std::optional<T> &value) {
+  if (value)
+    obj[name] = *value;
+  else
+    obj[name] = nullptr;
+}
+
+static void emit_snapshot(const PollSnapshot &snapshot, const std::string &firmware) {
+  JsonDocument json;
+  json["firmware"] = firmware;
+  JsonArray zones = json["zones"].to<JsonArray>();
+  for (size_t i = 0; i < snapshot.zones.size(); ++i) {
+    const auto &zone = snapshot.zones[i];
+    if (!zone.assigned_mask)
+      continue;
+    JsonObject out = zones.add<JsonObject>();
+    out["zone_id"] = i + 1;
+    out["name"] = zone.name;
+    out["assigned_mask"] = zone.assigned_mask;
+    field(out, "open_mask", zone.open_mask);
+    field(out, "closed_mask", zone.closed_mask);
+    field(out, "temperature", zone.temperature);
+    field(out, "setpoint", zone.setpoint);
+    field(out, "demand", zone.demand);
+    field(out, "open_count", zone.open_count());
+    field(out, "outputs_open", zone.outputs_open());
+    out["masks_consistent"] = zone.masks_consistent();
+  }
+  const auto &system = snapshot.system;
+  if (system.present) {
+    JsonObject out = json["system"].to<JsonObject>();
+    field(out, "heat_demand", system.heat_demand);
+    field(out, "cool_demand", system.cool_demand);
+    field(out, "supply_setpoint", system.supply_setpoint);
+    field(out, "max_supply_temp", system.max_supply_temp);
+    field(out, "supply_temp", system.supply_temp);
+    field(out, "outdoor_temp", system.outdoor_temp);
+    field(out, "pump", system.pump);
+    field(out, "mode", system.mode);
+  } else {
+    json["system"] = nullptr;
+  }
+  std::cout << "SNAPSHOT ";
+  serializeJson(json, std::cout);
+  std::cout << '\n';
+}
+
 int main(int argc, char **argv) {
-  if (argc != 4)
+  if (argc != 4 && argc != 5)
     return 2;
   std::vector<uint8_t> pin;
   if (std::string(argv[1]) != "-" && (!decode(argv[1], pin) || pin.size() != 32))
     return 2;
   const auto now = std::strtoll(argv[2], nullptr, 10);
   const auto payload_limit = static_cast<size_t>(std::strtoul(argv[3], nullptr, 10));
+  unsigned remaining = argc == 5 ? std::strtoul(argv[4], nullptr, 10) : 0;
   AuthSession session;
   FrameWriter writer;
   std::array<uint8_t, 8192> buffer;
   FrameReader reader(buffer.data(), buffer.size());
   bool ok = session.begin(pin.empty() ? nullptr : pin.data(), now);
   while (ok) {
-    if (session.ready()) {
-      emit("READY", session.fingerprint(), 32);
-      return 0;
-    }
-    if (session.fingerprint() != nullptr) {
+    if (session.ready() && !session.polling()) {
+      if (auto *result = session.poll_result())
+        emit_snapshot(*result, session.firmware());
+      if (remaining == 0) {
+        emit("READY", session.fingerprint(), 32);
+        return 0;
+      }
+      --remaining;
+      if (!session.start_poll())
+        return 2;
+    } else if (!session.ready() && session.fingerprint() != nullptr) {
       std::fputs("A fingerprint was exposed before verified device info\n", stderr);
       return 2;
     }

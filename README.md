@@ -2,7 +2,7 @@
 
 An experimental read-only ESPHome client for the Resideo HCC100 underfloor heating controller. The ESP32 owns the Bluetooth connection and authenticates directly. Home Assistant can display pairing status through the ESPHome API and can reconnect to the ESP32 after a Core restart.
 
-The development firmware authenticates and reads the encrypted controller model. Zone polling, heating entities, and an on-hardware test across a Home Assistant restart are still pending. The protocol tests use the upstream Python reader and its simulated controller.
+After authenticating, the ESP32 polls the controller on the same encrypted connection, including while Home Assistant is offline. Each configured zone has a device page with temperature, setpoint, demand, count of open outputs, and an outputs-open binary sensor. The HCC100 has a device page for firmware, system demand, supply and outdoor temperatures, and raw pump and mode codes. Home Assistant lists the controller and zone devices as connected through the ESPHome node.
 
 ## Load the development package
 
@@ -11,6 +11,9 @@ Add the package to an ESP32 node with network access. Set `hcc100_mac` in the no
 ```yaml
 substitutions:
   hcc100_mac: !secret hcc100_mac
+  hcc100_zones:
+    - {number: 1, name: Office}
+    - {number: 2, name: Bedroom}
 
 packages:
   hcc100:
@@ -21,6 +24,10 @@ packages:
 ```
 
 The package uses one BLE client slot and supplies an SNTP clock so the ESP32 can check the certificate dates even while Home Assistant is down. For a dedicated reader that should stay up through long Home Assistant outages, set `reboot_timeout: 0s` under the node’s existing `api:` configuration. ESPHome otherwise defaults to restarting the node after 15 minutes without an API client. [ESPHome API settings](https://esphome.io/components/api/#configuration-variables)
+
+Set the zone numbers to the HCC100’s assignments and the names to the labels you want in HA. With no zone override, the package creates eight devices named Zone 1 through Zone 8. An unassigned zone has no readings. The firmware checks assignments on each poll. The output readings describe the controller’s commands to the valves. An inconsistent output mask makes both output readings unknown. Each zone also has four diagnostics, disabled by default, for the assigned, open and closed output masks and whether they agree.
+
+Polling starts immediately after authentication and normally repeats every 15 seconds. The ESP32 publishes each completed scan together. Optional system measurements can be unknown while zone readings remain available. To change the cadence, set `poll_interval` under `hcc100` (for example, `30s`).
 
 If you already have the controller’s SHA-256 certificate fingerprint from HCC100 Local, you can pin it on the first connection. Add this at the top level of the node configuration. The value accepts 64 hex digits or 32 colon-separated hex bytes.
 
@@ -64,7 +71,7 @@ git clone --branch v7.4.3 --depth 1 https://github.com/bblanchon/ArduinoJson /tm
 sh tests/run_auth_tests.sh /tmp/hcc100-ArduinoJson/src
 ```
 
-The framing checks compare the native wire format with Python. The authentication suite connects each client to the same simulated controller using separate sessions. It covers first-use and pinned authentication, fresh keys, small and large fragments, and rejection of invalid certificates and incomplete or incorrect encrypted replies.
+The framing checks compare the native wire format with Python. The peer tests connect each client to the same simulated controller using separate sessions, then compare their read commands and decoded snapshots. They cover repeated polls on one connection, changes in assigned zones, missing system parameters, invalid output masks, split replies, and authentication failures.
 
 ## Upstream
 

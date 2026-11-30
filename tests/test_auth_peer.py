@@ -26,7 +26,7 @@ def load_controller():
 controller = load_controller()
 
 
-async def native_connect(peer, pin=None, now=None):
+async def native_connect(peer, pin=None, now=None, *, polls=0, snapshots=None):
     """Relay synthetic GATT writes and notifications, including individual RCP fragments."""
     binary = os.environ["HCC100_AUTH_DRIVER"]
     now = now or datetime.now(UTC)
@@ -35,6 +35,7 @@ async def native_connect(peer, pin=None, now=None):
         pin or "-",
         str(int(now.timestamp())),
         str(peer.payload_limit),
+        str(polls),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
     )
@@ -48,6 +49,9 @@ async def native_connect(peer, pin=None, now=None):
                 label, _, data = line.partition(" ")
                 if label == "FRAME":
                     await peer.write(bytes.fromhex(data))
+                elif label == "SNAPSHOT":
+                    assert snapshots is not None
+                    snapshots.append(json.loads(data))
                 elif label == "WAIT":
                     if not notifications:
                         # The native session requested another notification. Test where it stopped.

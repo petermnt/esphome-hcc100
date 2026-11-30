@@ -11,7 +11,7 @@ namespace esphome::hcc100 {
 namespace {
 constexpr uint8_t CLIENT_HELLO[]{0x02, 0x00, 0xDE, 0xBA, 0x7E};
 constexpr char GET_DEVICE_INFO[] = R"({"Session":"WickAppDIY","Cfg":[{"Cmd":"GetDeviceInfo"}]})";
-constexpr uint8_t MAX_MODEL_REPLIES = 32;
+constexpr uint8_t MAX_REPLIES = 32;
 
 // ArduinoJson stops at the end of an object so it can read streams of documents.
 // An HCC100 message must contain exactly one document, with optional padding.
@@ -33,12 +33,14 @@ bool is_json_space(uint8_t byte) {
 
 void AuthSession::reset() {
   crypto_.reset();
+  poll_.reset();
+  firmware_.clear();
   phase_ = Phase::IDLE;
   has_pin_ = false;
   expected_pin_.fill(0);
   now_ = 0;
   output_.clear();
-  model_reply_count_ = 0;
+  reply_count_ = 0;
   saw_model_ = false;
   error_ = nullptr;
 }
@@ -71,13 +73,31 @@ bool AuthSession::take_output(MessageType &type, std::vector<uint8_t> &payload) 
   return true;
 }
 
+bool AuthSession::queue_poll_request() {
+  output_type_ = MessageType::ENCRYPTED;
+  reply_count_ = 0;
+  if (!poll_.make_request(output_))
+    return fail("Could not generate controller read request");
+  if (!crypto_.transform(output_.data(), output_.size()))
+    return fail(crypto_.error());
+  return true;
+}
+
+bool AuthSession::start_poll() {
+  if (phase_ != Phase::READY)
+    return false;
+  phase_ = Phase::POLLING;
+  poll_.begin();
+  return queue_poll_request();
+}
+
 bool AuthSession::receive(MessageType type, const uint8_t *data, size_t size) {
   if (phase_ == Phase::FAILED)
     return false;
   if (data == nullptr || size == 0 || size > MAX_MESSAGE_SIZE)
-    return fail("Invalid authentication message size");
+    return fail("Invalid controller message size");
   if (!output_.empty())
-    return fail("Unexpected response before authentication request");
+    return fail("Unexpected response before queued request");
   switch (phase_) {
     case Phase::DEVICE_HELLO: {
       if (type != MessageType::HANDSHAKE)
@@ -108,51 +128,64 @@ bool AuthSession::receive(MessageType type, const uint8_t *data, size_t size) {
       return true;
     }
     case Phase::MODEL_RESPONSE:
+    case Phase::POLLING:
       if (type != MessageType::ENCRYPTED)
-        return fail("Expected an encrypted DeviceInfo response");
-      return accept_model_response(data, size);
+        return fail("Expected an encrypted application response");
+      return accept_application_response(data, size);
     default:
-      return fail("Unexpected authentication message");
+      return fail("Unexpected controller message");
   }
 }
 
-bool AuthSession::accept_model_response(const uint8_t *data, size_t size) {
+bool AuthSession::accept_application_response(const uint8_t *data, size_t size) {
   std::vector<uint8_t> plain(data, data + size);
   if (!crypto_.transform(plain.data(), plain.size()))
     return fail(crypto_.error());
   while (!plain.empty() && plain.back() == 0)
     plain.pop_back();
   if (plain.empty())
-    return fail("Empty DeviceInfo response");
+    return fail("Empty application response");
 
   JsonInput input{plain.data(), plain.data() + plain.size()};
   JsonDocument doc;
   if (deserializeJson(doc, input) || !std::all_of(input.cursor, input.end, is_json_space))
-    return fail("Invalid DeviceInfo JSON");
+    return fail("Invalid application JSON");
   if (!is_text(doc["Session"], "WickAppDIY") || !doc["Cfg"].is<JsonArrayConst>())
-    return fail("Unexpected DeviceInfo envelope");
+    return fail("Unexpected application envelope");
 
   bool complete = false;
   for (JsonVariantConst item : doc["Cfg"].as<JsonArrayConst>()) {
     if (complete || !item.is<JsonObjectConst>())
-      return fail("Invalid DeviceInfo command sequence");
-    if (is_text(item["Cmd"], "DeviceInfo")) {
+      return fail("Invalid controller command sequence");
+    if (is_text(item["Cmd"], "Complete")) {
+      complete = true;
+    } else if (is_text(item["Cmd"], "Error")) {
+      if (phase_ != Phase::POLLING || !poll_.reject_optional_group())
+        return fail("Controller rejected the read request");
+    } else if (phase_ == Phase::POLLING) {
+      poll_.accept(item.as<JsonObjectConst>());
+    } else if (is_text(item["Cmd"], "DeviceInfo")) {
       if (!is_text(item["Model"], "HCC100"))
         return fail("Controller model mismatch");
+      const auto software = item["SwVer"].as<JsonString>();
+      firmware_ = software.isNull() ? "unknown" : std::string(software.c_str(), software.size());
       saw_model_ = true;
-    } else if (is_text(item["Cmd"], "Error")) {
-      return fail("Controller rejected DeviceInfo request");
-    } else if (is_text(item["Cmd"], "Complete")) {
-      complete = true;
     }
   }
-  if (complete) {
-    if (!saw_model_)
-      return fail("Missing authenticated HCC100 model");
-    phase_ = Phase::READY;
-  } else if (++model_reply_count_ >= MAX_MODEL_REPLIES) {
-    return fail("DeviceInfo response did not complete");
+  if (!complete) {
+    if (++reply_count_ >= MAX_REPLIES)
+      return fail("Controller response did not complete");
+    return true;
   }
+  if (phase_ == Phase::POLLING) {
+    if (!poll_.finish_request())
+      return fail("Controller omitted requested zone parameters");
+    if (poll_.result() == nullptr)
+      return queue_poll_request();
+  } else if (!saw_model_) {
+    return fail("Missing authenticated HCC100 model");
+  }
+  phase_ = Phase::READY;
   return true;
 }
 

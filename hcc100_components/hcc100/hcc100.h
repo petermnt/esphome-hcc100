@@ -5,12 +5,13 @@
 
 #include "auth_session.h"
 #include "framing.h"
+#include "zone_entities.h"
 #include "esphome/components/esp32_ble_client/ble_client_base.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 
 namespace esphome::hcc100 {
 
-class Hcc100 : public esp32_ble_client::BLEClientBase {
+class Hcc100 : public esp32_ble_client::BLEClientBase, public ZoneEntities {
  public:
   void setup() override;
   bool parse_device(const esp32_ble_tracker::ESPBTDevice &device) override;
@@ -23,15 +24,19 @@ class Hcc100 : public esp32_ble_client::BLEClientBase {
     this->explicit_pin_ = true;
   }
   void set_status_sensor(text_sensor::TextSensor *sensor) { this->status_sensor_ = sensor; }
+  void set_poll_interval(uint32_t interval_ms) { this->poll_interval_ms_ = interval_ms; }
 
  private:
-  enum class Phase { WAIT, OPEN, DISCOVER, SUBSCRIBE, AUTH, READY, TEARDOWN };
+  enum class Phase { WAIT, OPEN, DISCOVER, SUBSCRIBE, AUTH, READY, POLL, TEARDOWN };
   void idle_status_();
   void status_(const char *text);
   void fail_(const char *reason);
   void end_attempt_();
   void subscribe_();
   void pump_();
+  void start_poll_();
+  void finish_exchange_();
+  void stop_polling_();
   bool load_pin_();
   bool save_pin_();
 
@@ -41,6 +46,8 @@ class Hcc100 : public esp32_ble_client::BLEClientBase {
   bool explicit_pin_{false};
   bool pinned_{false};
   bool write_pending_{false};
+  uint32_t poll_interval_ms_{15000};
+  uint32_t poll_started_ms_{0};
   uint16_t tx_{0};
   uint16_t rx_{0};
   uint16_t cccd_{0};

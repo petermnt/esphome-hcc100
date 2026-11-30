@@ -34,15 +34,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends libmbedtls-dev
-      - name: Test the native handshake against the upstream Python controller
+      - name: Compare native authentication and polling with the upstream Python reader
         run: sh tests/run_auth_tests.sh .ci/ArduinoJson/src
 
   firmware:
     runs-on: ubuntu-latest
     container: ghcr.io/esphome/esphome:2026.11.1
+    env:
+      ESPHOME_BUILD_PATH: /tmp/hcc100-ci-build
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - run: esphome config examples/esp32.yaml
       - run: esphome compile examples/esp32.yaml
+      - name: Verify configured ESPHome devices and entity assignments
+        run: python3 tests/check_entities.py /tmp/hcc100-ci-build/hcc100-example/src/main.cpp

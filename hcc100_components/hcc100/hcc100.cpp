@@ -6,6 +6,7 @@
 #include <ctime>
 
 #include <nvs.h>
+#include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 
 namespace esphome::hcc100 {
@@ -15,6 +16,7 @@ static constexpr const char *NVS_NAMESPACE = "hcc100";
 static constexpr uint32_t ATTEMPT_MS = 50000;
 static constexpr uint32_t RETRY_MS = 3000;
 static constexpr uint32_t CANCEL_TIMEOUT_MS = 10000;
+static constexpr uint32_t READ_TIMEOUT_MS = 20000;
 
 // ESP32 starts at the Unix epoch before a network/RTC source sets the clock.
 // Certificate validity is separately checked against actual UTC in AuthCrypto.
@@ -99,6 +101,7 @@ bool Hcc100::parse_device(const esp32_ble_tracker::ESPBTDevice &device) {
 }
 
 void Hcc100::end_attempt_() {
+  this->stop_polling_();
   this->cancel_timeout("handshake");
   this->cancel_timeout("open_retry");
   this->cancel_timeout("cancel_open");
@@ -120,6 +123,7 @@ void Hcc100::end_attempt_() {
 
 void Hcc100::fail_(const char *reason) {
   ESP_LOGW(TAG, "%s", reason);
+  this->stop_polling_();
   this->phase_ = Phase::TEARDOWN;
   this->cancel_timeout("handshake");
   this->cancel_timeout("open_retry");
@@ -166,6 +170,7 @@ void Hcc100::set_state(ClientState state) {
   } else if (state == ClientState::DISCONNECTING && this->phase_ != Phase::OPEN) {
     // If the physical link dropped before GATT OPEN, keep the window and
     // retry only after CLOSE has released the stack's resources.
+    this->stop_polling_();
     this->phase_ = Phase::TEARDOWN;
     this->cancel_timeout("handshake");
     this->cancel_timeout("open_retry");
@@ -196,29 +201,66 @@ void Hcc100::subscribe_() {
     this->fail_("Could not register for HCC100 notifications");
 }
 
+void Hcc100::stop_polling_() {
+  this->cancel_timeout("next_poll");
+  this->cancel_timeout("read_deadline");
+  if (this->phase_ == Phase::READY || this->phase_ == Phase::POLL)
+    this->invalidate();
+}
+
+void Hcc100::start_poll_() {
+  if (this->phase_ != Phase::READY)
+    return;
+  if (!this->auth_.start_poll()) {
+    this->fail_(this->auth_.error());
+    return;
+  }
+  this->phase_ = Phase::POLL;
+  this->poll_started_ms_ = millis();
+  this->pump_();
+}
+
+void Hcc100::finish_exchange_() {
+  if (this->phase_ == Phase::AUTH && this->auth_.ready()) {
+    if (!this->save_pin_()) {
+      this->fail_("Could not persist the authenticated controller certificate");
+      return;
+    }
+    this->cancel_timeout("handshake");
+    this->phase_ = Phase::READY;
+    this->status_("Authenticated");
+    this->publish_firmware(this->auth_.firmware());
+    this->start_poll_();
+  } else if (this->phase_ == Phase::POLL && this->auth_.poll_result() != nullptr) {
+    this->cancel_timeout("read_deadline");
+    this->publish(*this->auth_.poll_result());
+    this->phase_ = Phase::READY;
+    const uint32_t elapsed = millis() - this->poll_started_ms_;
+    ESP_LOGD(TAG, "Controller poll completed in %u ms", static_cast<unsigned>(elapsed));
+    const uint32_t delay = elapsed < this->poll_interval_ms_ ? this->poll_interval_ms_ - elapsed : this->poll_interval_ms_;
+    this->set_timeout("next_poll", delay, [this]() { this->start_poll_(); });
+  }
+}
+
 void Hcc100::pump_() {
-  if (this->phase_ != Phase::AUTH || this->write_pending_)
+  if ((this->phase_ != Phase::AUTH && this->phase_ != Phase::POLL) || this->write_pending_)
     return;
   // A controller notification can precede the write acknowledgement. Keep the
   // outbound buffer alive and dequeue the next message only after that ack.
   if (!this->writer_.next(this->frame_)) {
     MessageType type;
     if (!this->auth_.take_output(type, this->outbound_)) {
-      if (this->auth_.ready()) {
-        if (!this->save_pin_()) {
-          this->fail_("Could not persist the authenticated controller certificate");
-          return;
-        }
-        this->cancel_timeout("handshake");
-        this->phase_ = Phase::READY;
-        this->status_("Authenticated");
-      }
+      this->finish_exchange_();
       return;
     }
+    // Each read has one deadline covering all writes, fragments and replies.
+    // A timeout loses the shared cipher position, so it ends the BLE session.
+    if (this->phase_ == Phase::POLL)
+      this->set_timeout("read_deadline", READ_TIMEOUT_MS, [this]() { this->fail_("Controller read timed out"); });
     const size_t limit = std::clamp<int>(this->mtu_ - 7, 4, 178);
     if (!this->writer_.begin(type, this->outbound_.data(), this->outbound_.size(), limit) ||
         !this->writer_.next(this->frame_)) {
-      this->fail_("Could not frame the outbound authentication message");
+      this->fail_("Could not frame the outbound request");
       return;
     }
   }
@@ -301,7 +343,8 @@ bool Hcc100::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc
       }
       break;
     case ESP_GATTC_WRITE_CHAR_EVT:
-      if (this->phase_ == Phase::AUTH && this->write_pending_ && param->write.handle == this->tx_) {
+      if (this->write_pending_ && param->write.handle == this->tx_ &&
+          (this->phase_ == Phase::AUTH || this->phase_ == Phase::POLL)) {
         this->write_pending_ = false;
         if (param->write.status == ESP_GATT_OK)
           this->pump_();
@@ -310,7 +353,8 @@ bool Hcc100::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc
       }
       break;
     case ESP_GATTC_NOTIFY_EVT:
-      if (param->notify.handle == this->rx_ && (this->phase_ == Phase::AUTH || this->phase_ == Phase::READY)) {
+      if (param->notify.handle == this->rx_ &&
+          (this->phase_ == Phase::AUTH || this->phase_ == Phase::POLL || this->phase_ == Phase::READY)) {
         MessageView message{};
         const auto result = this->reader_.feed(param->notify.value, param->notify.value_len, message);
         if (result == ReadResult::INVALID)

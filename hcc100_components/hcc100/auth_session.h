@@ -4,6 +4,7 @@
 
 #include "auth_crypto.h"
 #include "framing.h"
+#include "polling.h"
 
 #include <array>
 #include <cstddef>
@@ -21,16 +22,21 @@ class AuthSession {
   bool begin(const uint8_t *expected_sha256_or_null, int64_t now_epoch_seconds);
   bool receive(MessageType type, const uint8_t *data, size_t size);
   bool take_output(MessageType &type, std::vector<uint8_t> &payload);
-  bool ready() const { return phase_ == Phase::READY; }
+  bool ready() const { return phase_ == Phase::READY || polling(); }
+  bool start_poll();
+  bool polling() const { return phase_ == Phase::POLLING; }
+  const PollSnapshot *poll_result() const { return phase_ == Phase::READY ? poll_.result() : nullptr; }
+  const std::string &firmware() const { return firmware_; }
   // Enrollment must persist this fingerprint only after the encrypted model check.
   const uint8_t *fingerprint() const { return ready() ? crypto_.fingerprint() : nullptr; }
   const char *error() const { return error_; }
   void reset();
 
  private:
-  enum class Phase { IDLE, DEVICE_HELLO, CONFIRMATION, MODEL_RESPONSE, READY, FAILED };
+  enum class Phase { IDLE, DEVICE_HELLO, CONFIRMATION, MODEL_RESPONSE, READY, POLLING, FAILED };
   bool fail(const char *reason);
-  bool accept_model_response(const uint8_t *data, size_t size);
+  bool queue_poll_request();
+  bool accept_application_response(const uint8_t *data, size_t size);
 
   AuthCrypto crypto_;
   Phase phase_{Phase::IDLE};
@@ -39,7 +45,9 @@ class AuthSession {
   int64_t now_{0};
   MessageType output_type_{MessageType::HANDSHAKE};
   std::vector<uint8_t> output_;
-  uint8_t model_reply_count_{0};
+  ZonePoll poll_;
+  std::string firmware_;
+  uint8_t reply_count_{0};
   bool saw_model_{false};
   const char *error_{nullptr};
 };

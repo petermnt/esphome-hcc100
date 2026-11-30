@@ -1,3 +1,24 @@
+substitutions:
+  hcc100_controller_name: HCC100
+  hcc100_effective_zones: ${ hcc100_zones | default(hcc100_default_zones) }
+  hcc100_default_zones:
+    - {number: 1, name: Zone 1}
+    - {number: 2, name: Zone 2}
+    - {number: 3, name: Zone 3}
+    - {number: 4, name: Zone 4}
+    - {number: 5, name: Zone 5}
+    - {number: 6, name: Zone 6}
+    - {number: 7, name: Zone 7}
+    - {number: 8, name: Zone 8}
+
+esphome:
+  devices: >-
+    <% set devices = [dict(id="hcc100_controller", name=hcc100_controller_name, relation="via")] %>
+    <% for zone in hcc100_effective_zones %>
+      <% do devices.append(dict(id="hcc100_zone_" ~ zone.number, name=zone.name, relation="via")) %>
+    <% endfor %>
+    ${ devices }
+
 external_components:
   - source:
       type: local
@@ -13,3 +34,5 @@ hcc100:
   mac_address: ${hcc100_mac}
   pairing_status:
     name: HCC100 Pairing Status
+  controller_device: hcc100_controller
+  zones: ${hcc100_effective_zones}

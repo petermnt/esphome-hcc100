@@ -1,5 +1,8 @@
 substitutions:
   hcc100_mac: "02:00:00:00:00:01"
+  hcc100_zones:
+    - {number: 1, name: Living room}
+    - {number: 3, name: Hall}
 
 esphome:
   name: hcc100-example
