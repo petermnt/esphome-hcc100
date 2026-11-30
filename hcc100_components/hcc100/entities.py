@@ -33,7 +33,10 @@ ZONE = {
     "temperature": ("Temperature", sensor.sensor_schema(**MEASURED_TEMP)),
     "setpoint": ("Setpoint", sensor.sensor_schema(**TEMP)),
     "demand": ("Zone demand", sensor.sensor_schema(**PERCENT, icon="mdi:gauge")),
-    "open_count": ("Open outputs", sensor.sensor_schema(accuracy_decimals=0, icon="mdi:valve")),
+    "open_count": (
+        "Open outputs",
+        sensor.sensor_schema(state_class=STATE_CLASS_MEASUREMENT, accuracy_decimals=0, icon="mdi:valve"),
+    ),
     "outputs_open": ("Outputs open", binary_sensor.binary_sensor_schema(icon="mdi:valve")),
     "assigned_mask": ("Assigned mask", sensor.sensor_schema(**CODE)),
     "open_mask": ("Open mask", sensor.sensor_schema(**CODE)),

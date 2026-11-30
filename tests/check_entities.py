@@ -45,7 +45,8 @@ def main():
             assert entities <= registered and entities.isdisjoint(deferred), device
 
         if number:
-            expected = {"temperature": "1", "setpoint": "1", "demand": "0"}
+            expected = {"temperature": "1", "setpoint": "1", "demand": "0", "open_count": "0"}
+            assert f"{fields['open_count']}->set_state_class(sensor::STATE_CLASS_MEASUREMENT);" in code, device
         else:
             expected = {
                 "heat_demand": "0", "cool_demand": "0", "supply_setpoint": "1",

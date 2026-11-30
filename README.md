@@ -33,7 +33,9 @@ To expose just selected rooms or supply your own device names, add an optional l
 
 **Upgrading an existing reader.** Keep an existing `hcc100_zones` list for a straightforward upgrade. To switch an existing installation to automatic discovery for the first time, disable this node’s ESPHome config entry in HA before flashing. Pair the updated ESP32, wait for **Room inventory updated** in the ESPHome log, then enable the config entry. This lets HA see the assigned rooms on its first inventory refresh and protects their registry customizations. The same procedure applies when upgrading from the older package that exposed all eight rooms by default.
 
-The output readings describe the controller’s commands to the valves. An inconsistent output mask makes both output readings unknown. Each zone also has four diagnostics, disabled by default, for the assigned, open and closed output masks and whether they agree.
+**Open outputs** is the current number of outputs the controller commands open in a zone. HA displays it as a whole number. If HA still shows the old number of decimal places after a firmware update, reload the node’s ESPHome entry under **Settings → Devices & services → ESPHome**. The ESP32 keeps its Bluetooth session during the reload. A display precision you chose in an individual entity’s settings takes precedence.
+
+An inconsistent output mask makes both output readings unknown. Each zone also has four diagnostics, disabled by default, for the assigned, open and closed output masks and whether they agree.
 
 Polling starts immediately after authentication and normally repeats every 15 seconds. The ESP32 publishes each completed scan together. Optional system measurements can be unknown while zone readings remain available. To change the cadence, set `poll_interval` under `hcc100` (for example, `30s`).
 
