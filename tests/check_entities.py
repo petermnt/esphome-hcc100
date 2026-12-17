@@ -5,6 +5,21 @@ from pathlib import Path
 import re
 
 
+def registration_lists(code):
+    # ESPHome 2026.12 replaced App.register_* calls with static pointer arrays.
+    lists = re.findall(r"APP_(DEVICE|BINARY_SENSOR|SENSOR|TEXT_SENSOR)_LIST (?:PROGMEM )?= \{([^}]*)\};", code)
+    if lists:
+        members = {kind: set(re.findall(r"\b\w+?__(\w+)__pstorage", body)) for kind, body in lists}
+        devices = members.pop("DEVICE")
+        entities = set().union(*members.values())
+        configured = set(re.findall(r"Application::configure_(?:binary_sensor|sensor|text_sensor)\((\w+),", code))
+        assert entities == configured
+        return devices, entities, True
+    devices = set(re.findall(r"App\.register_device\((\w+)\);", code))
+    entities = set(re.findall(r"App\.register_(?:binary_sensor|sensor|text_sensor)\((\w+),", code))
+    return devices, entities, False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("auto", "explicit"))
@@ -17,7 +32,8 @@ def main():
     zones = range(1, 9) if automatic else (1, 3)
     controller = "hcc100_controller"
     devices = {controller, *(f"hcc100_zone_{n}" for n in zones)}
-    assert set(re.findall(r"App\.register_device\((\w+)\);", code)) == devices
+    registered_devices, registered, static_lists = registration_lists(code)
+    assert registered_devices == devices
     assert ("->set_auto_names(hcc100_controller);" in code) == automatic
     slot_devices = re.findall(r"->set_zone_device\((\d+), (\w+)\);", code)
     assert slot_devices == ([(str(n), f"hcc100_zone_{n}") for n in zones] if automatic else [])
@@ -27,7 +43,6 @@ def main():
 
     bindings = dict(re.findall(r"(\w+)->set_device_\((\w+)\);", code))
     decimals = dict(re.findall(r"(\w+)->set_accuracy_decimals\((\d+)\);", code))
-    registered = set(re.findall(r"App\.register_(?:binary_sensor|sensor|text_sensor)\((\w+),", code))
     deferred = set(re.findall(r"(\w+)->configure_entity_\(", code))
     groups = re.findall(r"->set_(?:system|zone)_entities\((?:(\d+), )?hcc100::\w+\{([^}]+)\}\);", code)
     assert len(groups) == len(devices)
@@ -39,7 +54,7 @@ def main():
         assert len(fields) == 9, device
         entities = set(fields.values())
         assert entities == {var for var, bound in bindings.items() if bound == device}, device
-        if automatic and number:
+        if automatic and number and not static_lists:
             assert entities <= deferred and entities.isdisjoint(registered), device
         else:
             assert entities <= registered and entities.isdisjoint(deferred), device

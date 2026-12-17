@@ -44,14 +44,26 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends libmbedtls-dev
-      - name: Compare native authentication and polling with the upstream Python reader
+      - name: Compare legacy Mbed TLS authentication and polling with the upstream Python reader
         run: sh tests/run_auth_tests.sh .ci/ArduinoJson/src
+      - name: Check PSA authentication and polling with ESP-IDF 6 buffer rules
+        run: |
+          curl -fsSL --retry 3 -o mbedtls-4.1.1.tar.bz2 https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-4.1.1/mbedtls-4.1.1.tar.bz2
+          echo '3359a349e23db3d5536fcee032ae7b2ecbfc08972fab643089b5cbf2a375c98c  mbedtls-4.1.1.tar.bz2' | sha256sum -c -
+          tar -xjf mbedtls-4.1.1.tar.bz2
+          cmake -S mbedtls-4.1.1 -B /tmp/mbed-build -DENABLE_PROGRAMS=OFF -DENABLE_TESTING=OFF \
+            -DCMAKE_C_FLAGS=-DMBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS -DCMAKE_INSTALL_PREFIX=/tmp/mbed4
+          cmake --build /tmp/mbed-build --parallel 4 --target install
+          sh tests/run_auth_tests.sh .ci/ArduinoJson/src -I/tmp/mbed4/include -L/tmp/mbed4/lib
 
   firmware:
     runs-on: ubuntu-latest
-    container: ghcr.io/esphome/esphome:2026.11.1
+    container: ghcr.io/esphome/esphome:${{ matrix.esphome }}
     strategy:
+      fail-fast: false
       matrix:
+        esphome: ["2026.11.1", "2026.12.1"]
+        mode: [auto, explicit]
         include:
           - mode: auto
             config: examples/esp32-auto.yaml

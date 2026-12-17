@@ -15,13 +15,17 @@ packages:
 
 To keep using a particular version of the HCC100 package, replace `dev` with the full commit SHA you tested.
 
+**Upgrading to ESPHome 2026.12.** ESP-IDF 6 uses Mbed TLS 4. If a pinned package fails with `mbedtls/aes.h: No such file or directory`, update the package reference to a revision with PSA Crypto support. The component selects the crypto API at compile time. Existing MAC, certificate and zone settings carry over.
+
 The package uses one BLE client slot and supplies an SNTP clock so the ESP32 can check the certificate dates even while Home Assistant is down. For a dedicated reader that should stay up through long Home Assistant outages, set `reboot_timeout: 0s` under the node’s existing `api:` configuration. ESPHome otherwise defaults to restarting the node after 15 minutes without an API client. [ESPHome API settings](https://esphome.io/components/api/#configuration-variables)
 
 ### How rooms appear in Home Assistant
 
-With the default configuration, the first authenticated poll reads the assigned rooms and their names. A controller room named `Bedroom` becomes a device named **HCC100 Bedroom** with a **Temperature** entity, typically `sensor.hcc100_bedroom_temperature` on a fresh installation. The optional `hcc100_controller_name` substitution changes the controller name and the prefix for automatically named rooms. Home Assistant generates the entity ID using its naming settings. Temperatures and setpoints have one decimal place and demand percentages have none.
+With the default configuration, the first authenticated poll reads the assigned rooms and their names. A controller room named `Bedroom` becomes a device named **HCC100 Bedroom** with a **Temperature** entity. The optional `hcc100_controller_name` substitution changes the controller name and the prefix for automatically named rooms. Temperatures and setpoints have one decimal place and demand percentages have none.
 
-Automatic room discovery reserves eight zone devices. Home Assistant can show an empty **Zone N** device for a slot before discovery or while it is unused. The ESP32 exposes the measurement entities when it first sees that slot assigned. An assigned room with no usable name gets **HCC100 Zone N**. Duplicate room names are distinguished by zone number. Once discovered, a room keeps its device and entities if its outputs are later unassigned. Its measurements then become unknown.
+Automatic discovery reserves eight zone devices. ESPHome 2026.12 and later register all eight sets of entities at build time. Unassigned slots appear as **Zone N** with unknown readings. ESPHome 2026.11 exposes each slot’s entities when it first sees that room assigned. On both versions an assigned room with no usable name gets **HCC100 Zone N**. Duplicate names are distinguished by zone number. Previously discovered rooms keep their names and report unknown readings if unassigned.
+
+Home Assistant generates IDs when it first sees the entities. For room-based IDs such as `sensor.hcc100_bedroom_temperature` on a new installation, pair using the ESPHome log and wait for **Room inventory updated** before adding the node to HA. If HA connects earlier it can assign IDs based on the numbered slots. Device names still update after pairing.
 
 The ESP32 checks assignments every poll. In automatic mode it also checks room labels every five minutes. When it discovers or renames a room, it briefly reconnects Home Assistant's native API client so HA reads the updated inventory. The HCC100 Bluetooth session keeps polling. Names are saved on the ESP32 and restored before HA connects after a reboot. Zone numbers identify the devices, so renaming a room keeps its existing HA entity IDs and automations. A name set by the user in HA takes precedence.
 
@@ -90,7 +94,7 @@ esphome config examples/esp32-auto.yaml
 esphome compile examples/esp32-auto.yaml
 ```
 
-CI uses ESPHome 2026.11.1. To run the protocol tests, use a Python 3.13+ virtual environment, a C++17 compiler, Mbed TLS development headers and libraries (Ubuntu 24.04 package `libmbedtls-dev`), and the ArduinoJson 7.4.3 headers.
+CI builds both examples on ESPHome 2026.11.1 and 2026.12.1. It runs the peer tests with legacy Mbed TLS and with Mbed TLS 4.1.1 using ESP-IDF’s exclusive-buffer setting. To run the protocol tests, use a Python 3.13+ virtual environment, a C++17 compiler, Mbed TLS development headers and libraries (Ubuntu 24.04 package `libmbedtls-dev`), and the ArduinoJson 7.4.3 headers.
 
 ```sh
 git submodule update --init tests/reference

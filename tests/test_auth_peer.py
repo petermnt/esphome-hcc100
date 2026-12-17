@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 from hcc100_ble import Hcc100Client, Hcc100Error
 from hcc100_ble.framing import HANDSHAKE
 
@@ -98,6 +99,17 @@ async def test_interoperability_and_fresh_keys(limit):
         assert await native_connect(peer, pin) == ("ready", expected)
     assert len(set(peer.client_points)) == 3
     assert peer.commands == [{"Cmd": "GetDeviceInfo"}] * 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("curve", [ec.SECP256K1, ec.SECP384R1])
+async def test_certificate_requires_p256(monkeypatch, curve):
+    # Keep the correct controller identity but vary the curve family or bit length.
+    with monkeypatch.context() as patch:
+        patch.setattr(controller, "ec", SimpleNamespace(generate_private_key=ec.generate_private_key, SECP256R1=curve))
+        peer = controller.FakeTransport()
+    assert (await native_connect(peer))[0] == "error"
+    assert not peer.client_points
 
 
 @pytest.mark.asyncio

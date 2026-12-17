@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "auth_crypto.h"
 
+#include <algorithm>
 #include <cstring>
 #include <ctime>
 #include <memory>
@@ -12,13 +13,14 @@
 extern "C" {
 #include <mbedtls/constant_time.h>
 }
+#if MBEDTLS_VERSION_MAJOR < 4
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/ecdh.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/md.h>
+#endif
 #include <mbedtls/oid.h>
 #include <mbedtls/platform_util.h>
-#include <mbedtls/version.h>
 #include <mbedtls/x509_crt.h>
 
 namespace esphome::hcc100 {
@@ -28,15 +30,20 @@ namespace {
 // the heap only during the handshake, outside the ESP32 Bluetooth task stack.
 struct Exchange {
   mbedtls_x509_crt cert;
+#if MBEDTLS_VERSION_MAJOR >= 4
+  std::array<uint8_t, 65> device_point{};
+#else
   mbedtls_entropy_context entropy;
   mbedtls_ctr_drbg_context random;
   mbedtls_ecp_group group;
   mbedtls_ecp_point device_point, client_point;
   mbedtls_mpi private_key, shared;
+#endif
   std::array<uint8_t, 32> shared_bytes{}, digest{};
 
   Exchange() {
     mbedtls_x509_crt_init(&cert);
+#if MBEDTLS_VERSION_MAJOR < 4
     mbedtls_entropy_init(&entropy);
     mbedtls_ctr_drbg_init(&random);
     mbedtls_ecp_group_init(&group);
@@ -44,9 +51,11 @@ struct Exchange {
     mbedtls_ecp_point_init(&client_point);
     mbedtls_mpi_init(&private_key);
     mbedtls_mpi_init(&shared);
+#endif
   }
   ~Exchange() {
     mbedtls_x509_crt_free(&cert);
+#if MBEDTLS_VERSION_MAJOR < 4
     mbedtls_ctr_drbg_free(&random);
     mbedtls_entropy_free(&entropy);
     mbedtls_ecp_group_free(&group);
@@ -54,6 +63,7 @@ struct Exchange {
     mbedtls_ecp_point_free(&client_point);
     mbedtls_mpi_free(&private_key);
     mbedtls_mpi_free(&shared);
+#endif
     mbedtls_platform_zeroize(shared_bytes.data(), shared_bytes.size());
     mbedtls_platform_zeroize(digest.data(), digest.size());
   }
@@ -106,6 +116,47 @@ bool valid_at(const mbedtls_x509_crt &cert, int64_t now_epoch) {
   return timestamp(cert.valid_from) <= current && current <= timestamp(cert.valid_to);
 }
 
+#if MBEDTLS_VERSION_MAJOR >= 4
+bool copy_public_key(Exchange &exchange) {
+  // Import enforces both the curve family and the size of the certificate key.
+  psa_key_attributes_t attrs = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_type(&attrs, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
+  psa_set_key_bits(&attrs, 256);
+  mbedtls_svc_key_id_t peer = MBEDTLS_SVC_KEY_ID_INIT;
+  size_t written = 0;
+  auto &point = exchange.device_point;
+  const bool ok = mbedtls_pk_import_into_psa(&exchange.cert.pk, &attrs, &peer) == 0 &&
+                  psa_export_public_key(peer, point.data(), point.size(), &written) == PSA_SUCCESS &&
+                  written == point.size() && point[0] == 4;
+  psa_destroy_key(peer);
+  psa_reset_key_attributes(&attrs);
+  return ok;
+}
+
+bool exchange_keys(Exchange &ex, std::array<uint8_t, 65> &point, uint8_t *client_nonce) {
+  psa_key_attributes_t attrs = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_type(&attrs, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
+  psa_set_key_bits(&attrs, 256);
+  psa_set_key_usage_flags(&attrs, PSA_KEY_USAGE_DERIVE);
+  psa_set_key_algorithm(&attrs, PSA_ALG_ECDH);
+  mbedtls_svc_key_id_t secret = MBEDTLS_SVC_KEY_ID_INIT;
+  size_t written = 0;
+  const bool ok = psa_generate_key(&attrs, &secret) == PSA_SUCCESS &&
+                  psa_raw_key_agreement(PSA_ALG_ECDH, secret, ex.device_point.data(), ex.device_point.size(),
+                                        ex.shared_bytes.data(), ex.shared_bytes.size(), &written) == PSA_SUCCESS &&
+                  written == ex.shared_bytes.size() &&
+                  psa_export_public_key(secret, point.data(), point.size(), &written) == PSA_SUCCESS &&
+                  written == point.size() && point[0] == 4 && psa_generate_random(client_nonce, 16) == PSA_SUCCESS;
+  psa_destroy_key(secret);
+  psa_reset_key_attributes(&attrs);
+  return ok;
+}
+
+bool sha256(const uint8_t *data, size_t size, uint8_t *digest) {
+  size_t written = 0;
+  return psa_hash_compute(PSA_ALG_SHA_256, data, size, digest, 32, &written) == PSA_SUCCESS && written == 32;
+}
+#else
 bool copy_public_key(Exchange &exchange) {
   if (!mbedtls_pk_can_do(&exchange.cert.pk, MBEDTLS_PK_ECKEY))
     return false;
@@ -121,9 +172,26 @@ bool copy_public_key(Exchange &exchange) {
 #endif
 }
 
+bool exchange_keys(Exchange &ex, std::array<uint8_t, 65> &point, uint8_t *client_nonce) {
+  const unsigned char personalization[] = "esphome-hcc100";
+  if (mbedtls_ctr_drbg_seed(&ex.random, mbedtls_entropy_func, &ex.entropy, personalization,
+                            sizeof(personalization) - 1) != 0 ||
+      mbedtls_ecdh_gen_public(&ex.group, &ex.private_key, &ex.client_point, mbedtls_ctr_drbg_random, &ex.random) != 0 ||
+      mbedtls_ecdh_compute_shared(&ex.group, &ex.shared, &ex.device_point, &ex.private_key,
+                                  mbedtls_ctr_drbg_random, &ex.random) != 0 ||
+      mbedtls_mpi_write_binary(&ex.shared, ex.shared_bytes.data(), ex.shared_bytes.size()) != 0)
+    return false;
+
+  size_t written = 0;
+  return mbedtls_ecp_point_write_binary(&ex.group, &ex.client_point, MBEDTLS_ECP_PF_UNCOMPRESSED, &written,
+                                        point.data(), point.size()) == 0 &&
+         written == point.size() && point[0] == 4 && mbedtls_ctr_drbg_random(&ex.random, client_nonce, 16) == 0;
+}
+
 bool sha256(const uint8_t *data, size_t size, uint8_t *digest) {
   return mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), data, size, digest) == 0;
 }
+#endif
 
 bool derive(Exchange &ex, const char *label, const uint8_t *client_nonce, const uint8_t *device_nonce) {
   // SHA-256(shared || label || client_nonce || device_nonce).
@@ -140,16 +208,43 @@ bool derive(Exchange &ex, const char *label, const uint8_t *client_nonce, const 
 
 }  // namespace
 
+#if MBEDTLS_VERSION_MAJOR >= 4
+AuthCrypto::AuthCrypto() = default;
+
+bool AuthCrypto::set_key(const uint8_t *key) {
+  psa_key_attributes_t attrs = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_type(&attrs, PSA_KEY_TYPE_AES);
+  psa_set_key_bits(&attrs, 128);
+  psa_set_key_usage_flags(&attrs, PSA_KEY_USAGE_ENCRYPT);
+  psa_set_key_algorithm(&attrs, PSA_ALG_CTR);
+  const bool ok = psa_import_key(&attrs, key, 16, &key_) == PSA_SUCCESS &&
+                  psa_cipher_encrypt_setup(&aes_, key_, PSA_ALG_CTR) == PSA_SUCCESS;
+  psa_reset_key_attributes(&attrs);
+  return ok;
+}
+#else
 AuthCrypto::AuthCrypto() { mbedtls_aes_init(&aes_); }
+
+bool AuthCrypto::set_key(const uint8_t *key) { return mbedtls_aes_setkey_enc(&aes_, key, 128) == 0; }
+#endif
+
 AuthCrypto::~AuthCrypto() { reset(); }
 
 void AuthCrypto::reset() {
   active_ = false;
+#if MBEDTLS_VERSION_MAJOR >= 4
+  if (!mbedtls_svc_key_id_is_null(key_)) {
+    psa_cipher_abort(&aes_);
+    psa_destroy_key(key_);
+    key_ = MBEDTLS_SVC_KEY_ID_INIT;
+  }
+#else
   offset_ = 0;
   mbedtls_aes_free(&aes_);
   mbedtls_aes_init(&aes_);
   mbedtls_platform_zeroize(stream_.data(), stream_.size());
   mbedtls_platform_zeroize(counter_.data(), counter_.size());
+#endif
   fingerprint_.fill(0);
   error_ = nullptr;
 }
@@ -171,6 +266,10 @@ bool AuthCrypto::start(const uint8_t *hello, size_t size, const uint8_t *expecte
                             (uint32_t(hello[29]) << 8) | hello[30];
   if (der_size != size - CERT_OFFSET)
     return fail("Invalid certificate length");
+#if MBEDTLS_VERSION_MAJOR >= 4
+  if (psa_crypto_init() != PSA_SUCCESS)
+    return fail("PSA Crypto initialization failed");
+#endif
   const uint8_t *der = hello + CERT_OFFSET;
   std::unique_ptr<Exchange> ex(new (std::nothrow) Exchange);
   if (ex == nullptr)
@@ -187,27 +286,20 @@ bool AuthCrypto::start(const uint8_t *hello, size_t size, const uint8_t *expecte
   if (!copy_public_key(*ex))
     return fail("Certificate does not contain a P-256 public key");
 
-  const unsigned char personalization[] = "esphome-hcc100";
-  if (mbedtls_ctr_drbg_seed(&ex->random, mbedtls_entropy_func, &ex->entropy, personalization,
-                            sizeof(personalization) - 1) != 0 ||
-      mbedtls_ecdh_gen_public(&ex->group, &ex->private_key, &ex->client_point, mbedtls_ctr_drbg_random, &ex->random) != 0 ||
-      mbedtls_ecdh_compute_shared(&ex->group, &ex->shared, &ex->device_point, &ex->private_key,
-                                  mbedtls_ctr_drbg_random, &ex->random) != 0 ||
-      mbedtls_mpi_write_binary(&ex->shared, ex->shared_bytes.data(), ex->shared_bytes.size()) != 0)
-    return fail("Ephemeral key agreement failed");
-
   std::array<uint8_t, 65> point{};
-  size_t written = 0;
   uint8_t *client_nonce = reply.data() + 64;
-  if (mbedtls_ecp_point_write_binary(&ex->group, &ex->client_point, MBEDTLS_ECP_PF_UNCOMPRESSED, &written,
-                                     point.data(), point.size()) != 0 || written != point.size() || point[0] != 4 ||
-      mbedtls_ctr_drbg_random(&ex->random, client_nonce, 16) != 0)
-    return fail("Creating client hello failed");
+  if (!exchange_keys(*ex, point, client_nonce))
+    return fail("Ephemeral key agreement failed");
   std::memcpy(reply.data(), point.data() + 1, 64);
-  if (!derive(*ex, "AES-KEY", client_nonce, hello + 11) || mbedtls_aes_setkey_enc(&aes_, ex->digest.data(), 128) != 0 ||
+  if (!derive(*ex, "AES-KEY", client_nonce, hello + 11) || !set_key(ex->digest.data()) ||
       !derive(*ex, "AES-IV", client_nonce, hello + 11))
     return fail("Session key setup failed");
+#if MBEDTLS_VERSION_MAJOR >= 4
+  if (psa_cipher_set_iv(&aes_, ex->digest.data(), 16) != PSA_SUCCESS)
+    return fail("Session IV setup failed");
+#else
   std::memcpy(counter_.data(), ex->digest.data(), counter_.size());
+#endif
   active_ = true;
   return true;
 }
@@ -215,8 +307,23 @@ bool AuthCrypto::start(const uint8_t *hello, size_t size, const uint8_t *expecte
 bool AuthCrypto::transform(uint8_t *data, size_t size) {
   if (!active_ || (size != 0 && data == nullptr))
     return fail("No active cipher stream");
+#if MBEDTLS_VERSION_MAJOR >= 4
+  // PSA drivers can reject in-place updates at partial AES block boundaries.
+  // Keep the same CTR operation across chunks and across message directions.
+  std::array<uint8_t, 64> output;
+  while (size != 0) {
+    const size_t chunk = std::min(size, output.size());
+    size_t written = 0;
+    if (psa_cipher_update(&aes_, data, chunk, output.data(), chunk, &written) != PSA_SUCCESS || written != chunk)
+      return fail("Cipher stream failed");
+    std::memcpy(data, output.data(), chunk);
+    data += chunk;
+    size -= chunk;
+  }
+#else
   if (size != 0 && mbedtls_aes_crypt_ctr(&aes_, size, &offset_, counter_.data(), stream_.data(), data, data) != 0)
     return fail("Cipher stream failed");
+#endif
   return true;
 }
 

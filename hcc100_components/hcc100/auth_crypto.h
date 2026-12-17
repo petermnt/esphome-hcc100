@@ -6,7 +6,12 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <mbedtls/version.h>
+#if MBEDTLS_VERSION_MAJOR >= 4
+#include <psa/crypto.h>
+#else
 #include <mbedtls/aes.h>
+#endif
 
 namespace esphome::hcc100 {
 
@@ -27,11 +32,17 @@ class AuthCrypto {
 
  private:
   bool fail(const char *reason);
+  bool set_key(const uint8_t *key);
+#if MBEDTLS_VERSION_MAJOR >= 4
+  psa_cipher_operation_t aes_ = PSA_CIPHER_OPERATION_INIT;
+  mbedtls_svc_key_id_t key_ = MBEDTLS_SVC_KEY_ID_INIT;
+#else
   mbedtls_aes_context aes_;
-  std::array<uint8_t, 32> fingerprint_{};
   std::array<uint8_t, 16> counter_{};
   std::array<uint8_t, 16> stream_{};
   size_t offset_{0};
+#endif
+  std::array<uint8_t, 32> fingerprint_{};
   bool active_{false};
   const char *error_{nullptr};
 };

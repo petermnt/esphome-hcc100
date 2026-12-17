@@ -13,8 +13,9 @@ from esphome.const import (
     STATE_CLASS_MEASUREMENT,
     UNIT_CELSIUS,
     UNIT_PERCENT,
+    __version__ as ESPHOME_VERSION,
 )
-from esphome.core import CORE
+from esphome.core import CORE, Version
 
 TEMP = dict(
     unit_of_measurement=UNIT_CELSIUS,
@@ -129,6 +130,11 @@ async def entity_group(type_name, entities, *, defer_registration=False):
 
 async def setup_entities(var, config):
     auto_names = config["auto_zone_names"]
+    # From 2026.12 the API iterates compile-time lists. Runtime registration
+    # is gone, and set_internal() may only be used during boot.
+    defer_registration = auto_names and Version.parse(ESPHOME_VERSION) < Version(2026, 12, 0)
+    if defer_registration:
+        cg.add_define("USE_HCC100_DEFERRED_ENTITIES")
     if auto_names:
         cg.add_define("USE_HCC100_AUTO_NAMES")
         controller = await cg.get_variable(config["controller_device"])
@@ -137,7 +143,7 @@ async def setup_entities(var, config):
         group = await entity_group("SystemEntities", config["system_sensors"])
         cg.add(var.set_system_entities(group))
     for zone in config["zones"]:
-        group = await entity_group("ZoneSensors", zone["sensors"], defer_registration=auto_names)
+        group = await entity_group("ZoneSensors", zone["sensors"], defer_registration=defer_registration)
         if auto_names:
             device = await cg.get_variable(zone[CONF_DEVICE_ID])
             cg.add(var.set_zone_device(zone["number"], device))

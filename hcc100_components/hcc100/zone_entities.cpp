@@ -4,7 +4,7 @@
 #include <optional>
 
 #include "esphome/core/controller_registry.h"
-#ifdef USE_HCC100_AUTO_NAMES
+#ifdef USE_HCC100_DEFERRED_ENTITIES
 #include "esphome/core/application.h"
 #endif
 #include "polling.h"
@@ -65,6 +65,7 @@ bool ZoneEntities::apply_zone_names_() {
       devices_[i]->set_name(display_names_[i].c_str());
       changed = true;
     }
+#ifdef USE_HCC100_DEFERRED_ENTITIES
     const auto bit = static_cast<uint8_t>(1U << i);
     if (registered_ & bit)
       continue;
@@ -77,6 +78,7 @@ bool ZoneEntities::apply_zone_names_() {
       App.register_binary_sensor(entity);
     registered_ |= bit;
     changed = true;
+#endif
   }
   return changed;
 }
@@ -85,7 +87,7 @@ bool ZoneEntities::apply_zone_names_() {
 void ZoneEntities::publish(const PollSnapshot &snapshot) {
   for (size_t index = 0; index < zones_.size(); ++index) {
 #ifdef USE_HCC100_AUTO_NAMES
-    if (!(registered_ & (1U << index)))
+    if (!names_.known(index))
       continue;
 #endif
     publish_zone(zones_[index], snapshot.zones[index]);

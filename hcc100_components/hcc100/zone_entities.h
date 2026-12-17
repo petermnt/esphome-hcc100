@@ -61,7 +61,9 @@ class ZoneEntities {
   std::array<Device *, 8> devices_{};
   // Device holds a borrowed const char*. Keep its storage alive through API enumeration.
   std::array<std::string, 8> display_names_;
+#ifdef USE_HCC100_DEFERRED_ENTITIES
   uint8_t registered_{};
+#endif
 #endif
 
  private:
