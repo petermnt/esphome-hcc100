@@ -40,6 +40,13 @@ class ZonePoll {
   void reset();
   void begin(bool refresh_names);
   bool make_request(std::vector<uint8_t> &payload) const;
+  struct Request {
+    const char *label{};
+    const std::array<int, 4> *ids{};
+    unsigned zone{};
+    std::string describe() const;
+  };
+  Request current_request() const;
   void accept(JsonObjectConst item);
   bool reject_optional_group();
   bool finish_request();
@@ -56,7 +63,11 @@ class ZonePoll {
     std::optional<float> in_range(int low, int high) const;
     std::optional<int> integer_in_range(int low, int high) const;
   };
-  const std::array<int, 4> &ids() const;
+  struct GroupInfo {
+    const char *label;
+    std::array<int, 4> ids;
+  };
+  const GroupInfo &group_info() const;
   void accept_names(JsonObjectConst item);
   void next_zone();
 

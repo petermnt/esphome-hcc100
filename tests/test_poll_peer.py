@@ -164,8 +164,9 @@ async def test_explicit_names_preserve_reference_error_handling(monkeypatch):
     finally:
         await client.close()
     snapshots = []
-    kind, _ = await native_connect(peer, polls=1, snapshots=snapshots)
+    kind, detail = await native_connect(peer, polls=1, snapshots=snapshots)
     assert kind == "error" and snapshots == []
+    assert detail.endswith("[Zone names (1-8)]")
 
 
 @pytest.mark.asyncio
@@ -277,6 +278,36 @@ async def test_failed_zone_request_never_publishes_a_partial_snapshot(monkeypatc
     finally:
         await client.close()
     snapshots = []
-    kind, _ = await native_connect(peer, polls=1, snapshots=snapshots)
+    kind, detail = await native_connect(peer, polls=1, snapshots=snapshots)
     assert kind == ("waiting" if fault == "no_complete" else "error")
+    request = "Zone 1 demand and open outputs (229, 238)"
+    if kind == "waiting":
+        assert detail == request
+    else:
+        assert detail.endswith(f"[{request}]")
     assert snapshots == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ids,zone,description",
+    [
+        ([224], 8, "Zone 8 assigned outputs (224)"),
+        ([230, 231, 232], 1, "Zone 1 temperature and setpoint (230, 231, 232)"),
+        ([241, 254], 1, "Zone 1 closed outputs (241, 254)"),
+        ([235, 248, 236, 237], None, "System status (235, 248, 236, 237)"),
+        ([245, 247], None, "Supply and outdoor temperatures (245, 247)"),
+        ([244, 215], None, "Supply temperature limits (244, 215)"),
+    ],
+)
+async def test_failed_request_identifies_the_wire_command(monkeypatch, ids, zone, description):
+    peer = controller.FakeTransport()
+
+    def mutate(cmd, body):
+        if cmd.get("IDs") == ids and cmd.get("ZoneID") == zone:
+            body["Session"] = "unexpected"
+
+    change_replies(monkeypatch, peer, mutate)
+    kind, detail = await native_connect(peer, polls=1)
+    assert kind == "error"
+    assert detail == f"Unexpected application envelope [{description}]"

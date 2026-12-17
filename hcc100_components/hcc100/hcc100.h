@@ -6,11 +6,20 @@
 #include "auth_session.h"
 #include "discovery.h"
 #include "framing.h"
+#include "session_diagnostics.h"
 #include "zone_entities.h"
 #include "esphome/components/esp32_ble_client/ble_client_base.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 
 namespace esphome::hcc100 {
+
+struct Diagnostics {
+  text_sensor::TextSensor *last_disconnect_reason{};
+  text_sensor::TextSensor *last_failed_request{};
+  sensor::Sensor *last_session_duration{};
+  sensor::Sensor *successful_polls{};
+  sensor::Sensor *esp32_uptime{};
+};
 
 class Hcc100 : public esp32_ble_client::BLEClientBase, public ZoneEntities {
  public:
@@ -26,6 +35,7 @@ class Hcc100 : public esp32_ble_client::BLEClientBase, public ZoneEntities {
   }
   void set_status_sensor(text_sensor::TextSensor *sensor) { this->status_sensor_ = sensor; }
   void set_poll_interval(uint32_t interval_ms) { this->poll_interval_ms_ = interval_ms; }
+  void set_diagnostics(Diagnostics diagnostics) { this->diagnostics_ = diagnostics; }
 
  private:
   enum class Phase { WAIT, OPEN, DISCOVER, SUBSCRIBE, AUTH, READY, POLL, TEARDOWN };
@@ -40,6 +50,9 @@ class Hcc100 : public esp32_ble_client::BLEClientBase, public ZoneEntities {
   void start_poll_();
   void finish_exchange_();
   void stop_polling_();
+  void record_disconnect_(const char *reason);
+  void publish_disconnect_(const DisconnectRecord &record);
+  void publish_uptime_();
   bool restore_target_();
   void set_target_(uint64_t address);
   bool select_candidate_(uint64_t address);
@@ -76,6 +89,8 @@ class Hcc100 : public esp32_ble_client::BLEClientBase, public ZoneEntities {
   char nvs_key_[13]{};
   std::array<uint8_t, 32> pin_{};
   AuthSession auth_;
+  Diagnostics diagnostics_;
+  SessionDiagnostics session_;
   std::array<uint8_t, AuthSession::MAX_MESSAGE_SIZE> input_{};
   FrameReader reader_{input_.data(), input_.size()};
   FrameWriter writer_;

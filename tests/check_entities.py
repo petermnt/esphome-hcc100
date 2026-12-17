@@ -20,6 +20,35 @@ def registration_lists(code):
     return devices, entities, False
 
 
+def check_diagnostics(code, decimals):
+    expected = {
+        "last_disconnect_reason": ("text_sensor", "Last disconnect reason"),
+        "last_failed_request": ("text_sensor", "Last failed request"),
+        "last_session_duration": ("sensor", "Last session duration"),
+        "successful_polls": ("sensor", "Successful polls"),
+        "esp32_uptime": ("sensor", "ESP32 uptime"),
+    }
+    (group,) = re.findall(r"->set_diagnostics\(hcc100::Diagnostics\{([^}]+)\}\);", code)
+    fields = dict(re.findall(r"\.(\w+) = (\w+),", group))
+    assert list(fields) == list(expected)
+    for field, (kind, name) in expected.items():
+        var = fields[field]
+        registration = re.search(
+            rf'(?:App\.register_|Application::configure_){kind}\({var}, ESPHOME_PSTR\("{name}"\),.*',
+            code,
+        )
+        assert registration, field
+        line = registration.group()
+        assert "category:diagnostic" in line and "disabled_by_default" not in line, field
+        if kind == "sensor":
+            assert decimals.get(var) == "0" and f"{var}->set_state_class(" not in code, field
+            if field == "successful_polls":
+                assert "uom:" not in line and "dc:" not in line, field
+            else:
+                assert "dc:duration" in line and "uom:s" in line, field
+    return set(fields.values())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("auto", "explicit"))
@@ -43,6 +72,7 @@ def main():
 
     bindings = dict(re.findall(r"(\w+)->set_device_\((\w+)\);", code))
     decimals = dict(re.findall(r"(\w+)->set_accuracy_decimals\((\d+)\);", code))
+    diagnostics = check_diagnostics(code, decimals)
     deferred = set(re.findall(r"(\w+)->configure_entity_\(", code))
     groups = re.findall(r"->set_(?:system|zone)_entities\((?:(\d+), )?hcc100::\w+\{([^}]+)\}\);", code)
     assert len(groups) == len(devices)
@@ -53,6 +83,9 @@ def main():
         fields = dict(re.findall(r"\.(\w+) = (\w+),", initializer))
         assert len(fields) == 9, device
         entities = set(fields.values())
+        if not number:
+            assert entities.isdisjoint(diagnostics)
+            entities.update(diagnostics)
         assert entities == {var for var, bound in bindings.items() if bound == device}, device
         if automatic and number and not static_lists:
             assert entities <= deferred and entities.isdisjoint(registered), device
@@ -69,7 +102,7 @@ def main():
             }
         for field, precision in expected.items():
             assert decimals.get(fields[field]) == precision, f"{device}.{field} precision"
-    print(f"Verified {args.mode} address setup, entity registration, device bindings and precision.")
+    print(f"Verified {args.mode} address setup, entity registration, diagnostics, device bindings and precision.")
 
 
 if __name__ == "__main__":

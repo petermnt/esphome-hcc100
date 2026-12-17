@@ -34,6 +34,15 @@ void Hcc100::setup() {
   BLEClientBase::setup();
   this->set_auto_connect(true);
   this->pin_store_ok_ = this->restore_target_();
+  if (this->diagnostics_.esp32_uptime != nullptr) {
+    this->publish_uptime_();
+    this->set_interval("uptime", 60000, [this]() { this->publish_uptime_(); });
+    DisconnectRecord record;
+    if (this->get_address() != 0 && record.load(this->nvs_key_))
+      this->publish_disconnect_(record);
+    else
+      this->diagnostics_.successful_polls->publish_state(0);
+  }
 #ifdef USE_HCC100_AUTO_NAMES
   if (this->pin_store_ok_ && this->get_address() != 0)
     this->restore_zone_names_();
@@ -280,7 +289,34 @@ void Hcc100::start_pairing_window_() {
   this->set_timeout("handshake", ATTEMPT_MS, [this]() { this->fail_("Connection or handshake timed out"); });
 }
 
+void Hcc100::publish_uptime_() {
+  this->diagnostics_.esp32_uptime->publish_state(millis_64() / 1000ULL);
+}
+
+void Hcc100::publish_disconnect_(const DisconnectRecord &record) {
+  const auto &sensors = this->diagnostics_;
+  sensors.last_disconnect_reason->publish_state(record.reason);
+  sensors.last_failed_request->publish_state(record.request);
+  sensors.last_session_duration->publish_state(record.duration_s);
+  sensors.successful_polls->publish_state(record.polls);
+}
+
+void Hcc100::record_disconnect_(const char *reason) {
+  if (!this->session_.active())
+    return;
+  DisconnectRecord record;
+  if (!this->session_.finish(millis_64(), reason, this->auth_.current_request(this->write_pending_), record))
+    return;
+  ESP_LOGW(TAG, "Session ended after %u s and %u polls: %s, request: %s",
+           static_cast<unsigned>(record.duration_s), static_cast<unsigned>(record.polls), record.reason, record.request);
+  this->publish_disconnect_(record);
+  // Only persist at session end. Never write flash on the 15-second polling path.
+  if (!record.save(this->nvs_key_))
+    ESP_LOGW(TAG, "Could not persist disconnect diagnostics");
+}
+
 void Hcc100::end_attempt_() {
+  this->record_disconnect_("BLE session ended without a reason code");
   this->stop_polling_();
   this->cancel_timeout("handshake");
   this->cancel_timeout("open_retry");
@@ -303,6 +339,7 @@ void Hcc100::end_attempt_() {
 }
 
 void Hcc100::fail_(const char *reason) {
+  this->record_disconnect_(reason);
   ESP_LOGW(TAG, "%s", reason);
   this->stop_polling_();
   this->phase_ = Phase::TEARDOWN;
@@ -422,6 +459,10 @@ void Hcc100::finish_exchange_() {
     }
     this->cancel_timeout("handshake");
     this->phase_ = Phase::READY;
+    if (this->diagnostics_.successful_polls != nullptr) {
+      this->session_.begin(millis_64());
+      this->diagnostics_.successful_polls->publish_state(0);
+    }
     this->status_("Authenticated");
     this->publish_firmware(this->auth_.firmware());
 #ifdef USE_HCC100_AUTO_NAMES
@@ -435,6 +476,8 @@ void Hcc100::finish_exchange_() {
     this->update_zone_names_(*this->auth_.poll_result());
 #endif
     this->publish(*this->auth_.poll_result());
+    if (this->session_.active())
+      this->diagnostics_.successful_polls->publish_state(this->session_.poll_completed());
     this->phase_ = Phase::READY;
     const uint32_t elapsed = millis() - this->poll_started_ms_;
     ESP_LOGD(TAG, "Controller poll completed in %u ms", static_cast<unsigned>(elapsed));
@@ -479,6 +522,16 @@ bool Hcc100::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc
     return false;
   if (event == ESP_GATTC_CLOSE_EVT && !this->check_addr(param->close.remote_bda))
     return false;  // A released candidate's connection id can subsequently be reused.
+  // The base handler may invalidate the session or synthesize a timeout
+  // during cleanup. Preserve the first matching event from the BLE stack.
+  if (this->session_.active() && this->conn_id_ != esp32_ble_client::UNSET_CONN_ID &&
+      (gattc_if == ESP_GATT_IF_NONE || gattc_if == this->get_gattc_if())) {
+    if (event == ESP_GATTC_DISCONNECT_EVT && param->disconnect.conn_id == this->conn_id_ &&
+        this->check_addr(param->disconnect.remote_bda))
+      this->record_disconnect_(ble_disconnect_reason(param->disconnect.reason).c_str());
+    else if (event == ESP_GATTC_CLOSE_EVT && param->close.conn_id == this->conn_id_)
+      this->record_disconnect_(ble_disconnect_reason(param->close.reason).c_str());
+  }
   if (event == ESP_GATTC_OPEN_EVT && gattc_if != ESP_GATT_IF_NONE && gattc_if == this->get_gattc_if() &&
       !this->check_addr(param->open.remote_bda)) {
     // A timed-out candidate may already have been released or replaced. Its
@@ -557,11 +610,12 @@ bool Hcc100::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc
     case ESP_GATTC_WRITE_CHAR_EVT:
       if (this->write_pending_ && param->write.handle == this->tx_ &&
           (this->phase_ == Phase::AUTH || this->phase_ == Phase::POLL)) {
-        this->write_pending_ = false;
-        if (param->write.status == ESP_GATT_OK)
+        if (param->write.status == ESP_GATT_OK) {
+          this->write_pending_ = false;
           this->pump_();
-        else
+        } else {
           this->fail_("Controller rejected a GATT write");
+        }
       }
       break;
     case ESP_GATTC_NOTIFY_EVT:

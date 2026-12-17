@@ -57,7 +57,7 @@ async def native_connect(peer, pin=None, now=None, *, polls=0, snapshots=None, r
                 elif label == "WAIT":
                     if not notifications:
                         # The native session requested another notification. Test where it stopped.
-                        result = ("waiting", "")
+                        result = ("waiting", data)
                         break
                     process.stdin.write(notifications.popleft().hex().encode() + b"\n")
                     await process.stdin.drain()

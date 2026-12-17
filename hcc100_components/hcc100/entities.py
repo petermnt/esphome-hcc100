@@ -8,11 +8,13 @@ from esphome.const import (
     CONF_DISABLED_BY_DEFAULT,
     CONF_ID,
     CONF_NAME,
+    DEVICE_CLASS_DURATION,
     DEVICE_CLASS_TEMPERATURE,
     ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
     UNIT_CELSIUS,
     UNIT_PERCENT,
+    UNIT_SECOND,
     __version__ as ESPHOME_VERSION,
 )
 from esphome.core import CORE, Version
@@ -28,7 +30,11 @@ PERCENT = dict(
     state_class=STATE_CLASS_MEASUREMENT,
     accuracy_decimals=0,
 )
-CODE = dict(entity_category=ENTITY_CATEGORY_DIAGNOSTIC, accuracy_decimals=0)
+DIAGNOSTIC_NUMBER = dict(entity_category=ENTITY_CATEGORY_DIAGNOSTIC, accuracy_decimals=0)
+DIAGNOSTIC_DURATION = sensor.sensor_schema(
+    **DIAGNOSTIC_NUMBER, unit_of_measurement=UNIT_SECOND, device_class=DEVICE_CLASS_DURATION
+)
+DIAGNOSTIC_TEXT = text_sensor.text_sensor_schema(entity_category=ENTITY_CATEGORY_DIAGNOSTIC)
 
 ZONE = {
     "temperature": ("Temperature", sensor.sensor_schema(**MEASURED_TEMP)),
@@ -39,9 +45,9 @@ ZONE = {
         sensor.sensor_schema(state_class=STATE_CLASS_MEASUREMENT, accuracy_decimals=0, icon="mdi:valve"),
     ),
     "outputs_open": ("Outputs open", binary_sensor.binary_sensor_schema(icon="mdi:valve")),
-    "assigned_mask": ("Assigned mask", sensor.sensor_schema(**CODE)),
-    "open_mask": ("Open mask", sensor.sensor_schema(**CODE)),
-    "closed_mask": ("Closed mask", sensor.sensor_schema(**CODE)),
+    "assigned_mask": ("Assigned mask", sensor.sensor_schema(**DIAGNOSTIC_NUMBER)),
+    "open_mask": ("Open mask", sensor.sensor_schema(**DIAGNOSTIC_NUMBER)),
+    "closed_mask": ("Closed mask", sensor.sensor_schema(**DIAGNOSTIC_NUMBER)),
     "masks_consistent": (
         "Masks consistent",
         binary_sensor.binary_sensor_schema(entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
@@ -58,9 +64,16 @@ SYSTEM = {
     ),
     "supply_temp": ("Supply temperature", sensor.sensor_schema(**MEASURED_TEMP)),
     "outdoor_temp": ("Outdoor temperature", sensor.sensor_schema(**MEASURED_TEMP)),
-    "pump": ("Pump status", sensor.sensor_schema(**CODE, icon="mdi:pump")),
-    "mode": ("Heat cool mode", sensor.sensor_schema(**CODE, icon="mdi:sun-snowflake")),
-    "firmware": ("Firmware", text_sensor.text_sensor_schema(entity_category=ENTITY_CATEGORY_DIAGNOSTIC)),
+    "pump": ("Pump status", sensor.sensor_schema(**DIAGNOSTIC_NUMBER, icon="mdi:pump")),
+    "mode": ("Heat cool mode", sensor.sensor_schema(**DIAGNOSTIC_NUMBER, icon="mdi:sun-snowflake")),
+    "firmware": ("Firmware", DIAGNOSTIC_TEXT),
+}
+DIAGNOSTICS = {
+    "last_disconnect_reason": ("Last disconnect reason", DIAGNOSTIC_TEXT),
+    "last_failed_request": ("Last failed request", DIAGNOSTIC_TEXT),
+    "last_session_duration": ("Last session duration", DIAGNOSTIC_DURATION),
+    "successful_polls": ("Successful polls", sensor.sensor_schema(**DIAGNOSTIC_NUMBER)),
+    "esp32_uptime": ("ESP32 uptime", DIAGNOSTIC_DURATION),
 }
 ZONE_SCHEMA = cv.Schema(
     {
@@ -88,6 +101,7 @@ def validate_entities(config):
         raise cv.Invalid("auto_zone_names requires controller_device")
     if "controller_device" in config:
         config["system_sensors"] = make_entities(config["controller_device"], SYSTEM)
+        config["diagnostics"] = make_entities(config["controller_device"], DIAGNOSTICS)
     seen = set()
     for zone in config["zones"]:
         number = zone["number"]
@@ -120,7 +134,7 @@ async def entity_group(type_name, entities, *, defer_registration=False):
             var = await deferred_zone_sensor(entity, binary)
         elif binary:
             var = await binary_sensor.new_binary_sensor(entity)
-        elif key == "firmware":
+        elif key in ("firmware", "last_disconnect_reason", "last_failed_request"):
             var = await text_sensor.new_text_sensor(entity)
         else:
             var = await sensor.new_sensor(entity)
@@ -142,6 +156,8 @@ async def setup_entities(var, config):
     if "system_sensors" in config:
         group = await entity_group("SystemEntities", config["system_sensors"])
         cg.add(var.set_system_entities(group))
+        diagnostics = await entity_group("Diagnostics", config["diagnostics"])
+        cg.add(var.set_diagnostics(diagnostics))
     for zone in config["zones"]:
         group = await entity_group("ZoneSensors", zone["sensors"], defer_registration=defer_registration)
         if auto_names:

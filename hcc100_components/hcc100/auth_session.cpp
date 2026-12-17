@@ -34,6 +34,7 @@ bool is_json_space(uint8_t byte) {
 void AuthSession::reset() {
   crypto_.reset();
   poll_.reset();
+  sent_request_ = {};
   firmware_.clear();
   phase_ = Phase::IDLE;
   has_pin_ = false;
@@ -46,7 +47,9 @@ void AuthSession::reset() {
 }
 
 bool AuthSession::fail(const char *reason) {
+  const auto request = phase_ == Phase::POLLING ? sent_request_ : ZonePoll::Request{};
   reset();
+  sent_request_ = request;
   phase_ = Phase::FAILED;
   error_ = reason;
   return false;
@@ -67,6 +70,8 @@ bool AuthSession::begin(const uint8_t *expected_sha256_or_null, int64_t now_epoc
 bool AuthSession::take_output(MessageType &type, std::vector<uint8_t> &payload) {
   if (output_.empty())
     return false;
+  if (polling())
+    sent_request_ = poll_.current_request();
   type = output_type_;
   payload.swap(output_);
   output_.clear();
@@ -87,6 +92,7 @@ bool AuthSession::start_poll(bool refresh_names) {
   if (phase_ != Phase::READY)
     return false;
   phase_ = Phase::POLLING;
+  sent_request_ = {};
   poll_.begin(refresh_names);
   return queue_poll_request();
 }

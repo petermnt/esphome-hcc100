@@ -113,6 +113,8 @@ int main(int argc, char **argv) {
   bool ok = session.begin(pin.empty() ? nullptr : pin.data(), now);
   while (ok) {
     if (session.ready() && !session.polling()) {
+      if (!session.current_request().empty())
+        return 2;  // A finished poll must not leave a pending request.
       if (auto *result = session.poll_result())
         emit_snapshot(*result, session, refresh_on_poll != 0);
       if (poll_number == polls) {
@@ -136,7 +138,7 @@ int main(int argc, char **argv) {
       while (writer.next(frame))
         emit("FRAME", frame.data.data(), frame.size);
     }
-    std::puts("WAIT");
+    std::printf("WAIT %s\n", session.current_request().c_str());
     std::fflush(stdout);
     std::string line;
     if (!std::getline(std::cin, line))
@@ -150,11 +152,17 @@ int main(int argc, char **argv) {
       std::puts("ERROR invalid RCP frame");
       return 0;
     }
-    if (result == ReadResult::COMPLETE)
+    if (result == ReadResult::COMPLETE) {
+      const auto sent = session.current_request();
       ok = session.receive(view.type, view.data, view.size);
+      // The reply can arrive before the transport acknowledges the final write.
+      if (!sent.empty() && session.current_request(true) != sent)
+        return 2;
+    }
   }
   if (session.ready() || session.fingerprint() != nullptr)
     return 2;
-  std::printf("ERROR %s\n", session.error());
-  return 0;
+  std::printf("ERROR %s [%s]\n", session.error(), session.current_request().c_str());
+  session.reset();
+  return session.current_request().empty() ? 0 : 2;
 }

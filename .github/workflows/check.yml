@@ -31,7 +31,7 @@ jobs:
         run: |
           c++ -std=c++17 -Wall -Wextra -Werror tests/test_discovery.cpp hcc100_components/hcc100/discovery.cpp -o /tmp/hcc100-discovery-test
           /tmp/hcc100-discovery-test
-          c++ -std=c++17 -Wall -Wextra -Werror -Itests/stubs tests/test_binding_store.cpp hcc100_components/hcc100/binding_store.cpp -o /tmp/hcc100-binding-test
+          c++ -std=c++17 -Wall -Wextra -Werror -Itests/stubs tests/test_binding_store.cpp hcc100_components/hcc100/binding_store.cpp hcc100_components/hcc100/session_diagnostics.cpp -o /tmp/hcc100-binding-test
           /tmp/hcc100-binding-test
       - name: Check out the ArduinoJson version used by ESPHome 2026.11.1
         uses: actions/checkout@v4

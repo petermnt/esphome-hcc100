@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace esphome::hcc100 {
@@ -25,6 +26,11 @@ class AuthSession {
   bool ready() const { return phase_ == Phase::READY || polling(); }
   bool start_poll(bool refresh_names = false);
   bool polling() const { return phase_ == Phase::POLLING; }
+  // A notification can advance the parser before the last GATT write is acknowledged.
+  // Describe the request handed to the transport, never the one still queued.
+  std::string current_request(bool awaiting_ack = false) const {
+    return polling() || phase_ == Phase::FAILED || awaiting_ack ? sent_request_.describe() : std::string{};
+  }
   const PollSnapshot *poll_result() const { return phase_ == Phase::READY ? poll_.result() : nullptr; }
   // Latest GetName values, including unassigned slots; absent values have no synthetic display name.
   const auto &controller_zone_names() const { return poll_.controller_zone_names(); }
@@ -49,6 +55,7 @@ class AuthSession {
   MessageType output_type_{MessageType::HANDSHAKE};
   std::vector<uint8_t> output_;
   ZonePoll poll_;
+  ZonePoll::Request sent_request_{};
   std::string firmware_;
   uint8_t reply_count_{0};
   bool saw_model_{false};

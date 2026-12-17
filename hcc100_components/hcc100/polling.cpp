@@ -59,11 +59,44 @@ void ZonePoll::begin(bool refresh_names) {
   values_ = {};
 }
 
-const std::array<int, 4> &ZonePoll::ids() const {
+const ZonePoll::GroupInfo &ZonePoll::group_info() const {
   // Order and grouping follow read_state() and _read_system() in the Python reader.
-  static constexpr std::array<int, 4> groups[]{
-      {224}, {230, 231, 232}, {229, 238}, {241, 254}, {235, 248, 236, 237}, {245, 247}, {244, 215}};
+  static constexpr GroupInfo groups[]{
+      {"assigned outputs", {224}},
+      {"temperature and setpoint", {230, 231, 232}},
+      {"demand and open outputs", {229, 238}},
+      {"closed outputs", {241, 254}},
+      {"System status", {235, 248, 236, 237}},
+      {"Supply and outdoor temperatures", {245, 247}},
+      {"Supply temperature limits", {244, 215}},
+  };
   return groups[static_cast<unsigned>(group_) - static_cast<unsigned>(Group::ASSIGNMENT)];
+}
+
+ZonePoll::Request ZonePoll::current_request() const {
+  if (group_ == Group::IDLE || group_ == Group::DONE)
+    return {};
+  if (group_ == Group::NAMES)
+    return {"Zone names (1-8)", nullptr, 0};
+  const auto &info = group_info();
+  return {info.label, &info.ids, group_ < Group::STATUS ? zone_id_ : 0};
+}
+
+std::string ZonePoll::Request::describe() const {
+  if (label == nullptr)
+    return {};
+  if (ids == nullptr)
+    return label;
+  std::string description;
+  if (zone != 0)
+    description = "Zone " + std::to_string(zone) + " ";
+  description += label;
+  for (size_t i = 0; i < ids->size() && (*ids)[i] != 0; ++i) {
+    description += i == 0 ? " (" : ", ";
+    description += std::to_string((*ids)[i]);
+  }
+  description += ')';
+  return description;
 }
 
 bool ZonePoll::make_request(std::vector<uint8_t> &payload) const {
@@ -81,7 +114,7 @@ bool ZonePoll::make_request(std::vector<uint8_t> &payload) const {
     cmd["Cmd"] = "GetList";
     cmd["Range"] = true;
     auto requested = cmd["IDs"].to<JsonArray>();
-    for (int id : ids())
+    for (int id : group_info().ids)
       if (id != 0)
         requested.add(id);
     if (group_ < Group::STATUS)
@@ -121,7 +154,7 @@ void ZonePoll::accept(JsonObjectConst item) {
       (group_ < Group::STATUS && (!item["ZoneID"].is<unsigned>() || item["ZoneID"].as<unsigned>() != zone_id_)))
     return;
   const int id = item["ID"].as<int>();
-  const auto &requested = ids();
+  const auto &requested = group_info().ids;
   auto found = std::find(requested.begin(), requested.end(), id);
   if (id == 0 || found == requested.end())
     return;
@@ -160,7 +193,7 @@ bool ZonePoll::finish_request() {
     group_ = Group::ASSIGNMENT;
     return true;
   }
-  const auto &requested = ids();
+  const auto &requested = group_info().ids;
   bool have_group = !rejected_;
   for (size_t i = 0; i < requested.size() && requested[i] != 0; ++i)
     have_group &= values_[i].seen;

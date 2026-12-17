@@ -52,6 +52,20 @@ If HA still shows old decimal places after a firmware update, reload the node’
 
 Polling starts immediately after authentication and normally repeats every 15 seconds. The ESP32 publishes each completed scan together. Optional system measurements can be unknown while zone readings remain available. To change the cadence, set `poll_interval` under `hcc100` to a value between `15s` and `300s`.
 
+### Investigate a dropped connection
+
+The package enables five diagnostics on the HCC100 controller device. No extra YAML is required.
+
+| Entity | What to look for |
+| --- | --- |
+| Last disconnect reason | The first local error, such as a read timeout or rejected reply, or the BLE stack's disconnect code. For example, `0x08` means link timeout and `0x13` means the controller ended the connection. |
+| Last failed request | The request in progress, such as `Zone 1 demand and open outputs (229, 238)`, or `None (between polls)`. A request in progress alone does not establish the cause. |
+| Last session duration | Seconds from successful authentication to the observed disconnect. Compare several sessions for a repeating cutoff. |
+| Successful polls | Complete scans since authentication. The count freezes on disconnect and resets at the next successful authentication. |
+| ESP32 uptime | Seconds since the node booted, updated every minute. A drop in uptime indicates an ESP32 restart. |
+
+The first three stay unknown until an authenticated session ends. The ESP32 saves the last disconnect and final poll count to flash once per ended session. Cleanup and unsuccessful pairing attempts leave that record intact. An abrupt reset can leave the previous record in place, so check uptime alongside **Pairing Status** in HA history.
+
 ### Optional certificate pin
 
 If you already have the controller’s SHA-256 certificate fingerprint from HCC100 Local, you can pin it on the first connection. Add this at the top level of the node configuration. The value accepts 64 hex digits or 32 colon-separated hex bytes.
@@ -107,7 +121,7 @@ git clone --branch v7.4.3 --depth 1 https://github.com/bblanchon/ArduinoJson /tm
 sh tests/run_auth_tests.sh /tmp/hcc100-ArduinoJson/src
 ```
 
-The [CI workflow](.github/workflows/check.yml) also checks discovery, saved controller bindings, the zone-name cache, and both example firmware configurations. The framing checks compare the native wire format with Python. The peer tests connect each client to the same simulated controller using separate sessions, then compare their read commands and decoded snapshots. They cover repeated polls on one connection, changes in assigned zones, missing system parameters, invalid output masks, split replies, and authentication failures.
+The [CI workflow](.github/workflows/check.yml) also checks discovery, saved controller bindings, disconnect records, the zone-name cache, and both example firmware configurations. The framing checks compare the native wire format with Python. The peer tests connect each client to the same simulated controller using separate sessions, then compare their read commands and decoded snapshots. They cover repeated polls on one connection, changes in assigned zones, missing system parameters, invalid output masks, split replies, authentication failures and the request reported when a poll fails.
 
 ## Upstream
 
