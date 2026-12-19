@@ -341,6 +341,10 @@ void Hcc100::end_attempt_() {
 void Hcc100::fail_(const char *reason) {
   this->record_disconnect_(reason);
   ESP_LOGW(TAG, "%s", reason);
+  this->begin_teardown_();
+}
+
+void Hcc100::begin_teardown_() {
   this->stop_polling_();
   this->phase_ = Phase::TEARDOWN;
   this->cancel_timeout("handshake");
@@ -509,6 +513,7 @@ void Hcc100::pump_() {
     }
   }
   this->write_pending_ = true;
+  this->session_.write_started(millis());
   if (esp_ble_gattc_write_char(this->get_gattc_if(), this->get_conn_id(), this->tx_, this->frame_.size,
                                this->frame_.data.data(), ESP_GATT_WRITE_TYPE_RSP, ESP_GATT_AUTH_REQ_NONE) != ESP_OK)
     this->fail_("Could not submit the GATT write");
@@ -614,13 +619,19 @@ bool Hcc100::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc
           this->write_pending_ = false;
           this->pump_();
         } else {
-          this->fail_("Controller rejected a GATT write");
+          // Keep the failed write pending until a matching DISCONNECT/CLOSE
+          // supplies a reason, or end_attempt_ records the no-event fallback.
+          this->session_.write_failed(millis_64(), param->write.status);
+          ESP_LOGW(TAG, "GATT write failed with status 0x%02X", static_cast<unsigned>(param->write.status));
+          this->begin_teardown_();
         }
       }
       break;
     case ESP_GATTC_NOTIFY_EVT:
       if (param->notify.handle == this->rx_ &&
           (this->phase_ == Phase::AUTH || this->phase_ == Phase::POLL || this->phase_ == Phase::READY)) {
+        if (this->write_pending_)
+          this->session_.write_notification();
         MessageView message{};
         const auto result = this->reader_.feed(param->notify.value, param->notify.value_len, message);
         if (result == ReadResult::INVALID)

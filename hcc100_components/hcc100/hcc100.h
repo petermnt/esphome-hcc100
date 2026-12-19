@@ -44,6 +44,7 @@ class Hcc100 : public esp32_ble_client::BLEClientBase, public ZoneEntities {
   void start_pairing_window_();
   void status_(const char *text);
   void fail_(const char *reason);
+  void begin_teardown_();
   void end_attempt_();
   void subscribe_();
   void pump_();

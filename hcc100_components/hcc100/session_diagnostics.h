@@ -25,12 +25,29 @@ class SessionDiagnostics {
   void begin(uint64_t now_ms) {
     started_ms_ = now_ms;
     polls_ = 0;
+    failed_write_.reset();
   }
   uint32_t poll_completed() { return ++polls_; }
+  void write_started(uint32_t now_ms) {
+    write_started_ms_ = now_ms;
+    saw_rx_ = false;
+  }
+  void write_notification() { saw_rx_ = true; }
+  // Bluedroid can fail a pending write before it reports the underlying link loss.
+  void write_failed(uint64_t now_ms, uint16_t status);
   // Freeze the first cause. A local error can trigger several subsequent BLE events.
   bool finish(uint64_t now_ms, const char *reason, const std::string &request, DisconnectRecord &record);
 
  private:
+  struct WriteFailure {
+    uint64_t at_ms;
+    uint32_t elapsed_ms;
+    uint16_t status;
+    bool saw_rx;
+  };
+  std::optional<WriteFailure> failed_write_;
+  uint32_t write_started_ms_{};
+  bool saw_rx_{};
   std::optional<uint64_t> started_ms_;
   uint32_t polls_{};
 };

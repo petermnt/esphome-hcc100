@@ -84,6 +84,58 @@ esp_err_t nvs_commit(nvs_handle_t) {
   return ESP_OK;
 }
 
+static void test_write_failure_diagnostics() {
+  flash = {};
+  flash.expected_namespace = "hcc100_diag_v1";
+  constexpr char KEY[] = "0123456789ab";
+  const std::string request = "Zone 3 demand and open outputs (229, 238)";
+  SessionDiagnostics session;
+  DisconnectRecord record;
+  // A failed pairing must not replace the last authenticated session.
+  session.write_failed(1, 0x85);
+  assert(!session.finish(2, "BLE cleanup", "", record));
+
+  // Link drops during a write. Bluedroid completes the write first. Timer
+  // wraps, then cleanup takes several seconds and generates a second event.
+  constexpr uint64_t start = 0xFFFFF000ULL;
+  session.begin(start);
+  session.poll_completed();
+  session.write_started(static_cast<uint32_t>(start + 2000));
+  session.write_notification();
+  session.write_started(static_cast<uint32_t>(start + 4000));
+  session.write_failed(start + 4200, 0x85);
+  session.write_failed(start + 4250, 0x03);
+  assert(session.finish(start + 8300, ble_disconnect_reason(0x08).c_str(), request, record));
+  assert(!session.finish(start + 8400, ble_disconnect_reason(0x16).c_str(), "", record));
+  assert(record.duration_s == 4 && record.polls == 1 && record.request == request);
+  assert(std::string(record.reason) == "GATT write 0x85 (200ms, RX=0), ESP closing | BLE 0x08 - link timeout");
+  DisconnectRecord restored;
+  assert(record.save(KEY) && flash.sets == 1 && restored.load(KEY));
+  assert(std::strcmp(record.reason, restored.reason) == 0 && restored.request == request);
+
+  // A notification may arrive ahead of a failed acknowledgement. Report the
+  // local close as cleanup without replacing the write error.
+  session.begin(1000);
+  session.write_started(1100);
+  session.write_notification();
+  session.write_failed(1120, 0x03);
+  assert(session.finish(1140, ble_disconnect_reason(0x16).c_str(), request, record));
+  assert(std::string(record.reason) ==
+         "GATT write 0x03 (20ms, RX=1), ESP closing | BLE 0x16 - local host ended connection");
+
+  // No raw event arrived. Even the longest numeric fields must fit the old record.
+  session.begin(0);
+  session.write_started(0);
+  session.write_failed(UINT32_MAX, 0xFFFF);
+  assert(session.finish(1ULL << 32, "BLE session ended without a reason code", request, record));
+  assert(std::string(record.reason) ==
+         "GATT write 0xFFFF (4294967295ms, RX=0), ESP closing | BLE session ended without a reason code");
+  session.begin(5000);
+  assert(session.finish(7000, ble_disconnect_reason(0x13).c_str(), "", record));
+  assert(ble_disconnect_reason(0x13) == record.reason && record.duration_s == 2 && record.polls == 0);
+  flash = {};
+}
+
 static void test_diagnostics() {
   constexpr char KEY[] = "0123456789ab";
   flash = {};
@@ -130,6 +182,7 @@ static void test_diagnostics() {
 }
 
 int main() {
+  test_write_failure_diagnostics();
   test_diagnostics();
   ControllerBinding verified{0x0123456789abULL, {}}, other{0xfedcba987654ULL, {}};
   verified.fingerprint.fill(0x5a);

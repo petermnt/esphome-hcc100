@@ -45,13 +45,26 @@ std::string ble_disconnect_reason(uint16_t code) {
   return reason;
 }
 
+void SessionDiagnostics::write_failed(uint64_t now_ms, uint16_t status) {
+  if (active() && !failed_write_)
+    failed_write_ = WriteFailure{now_ms, static_cast<uint32_t>(now_ms) - write_started_ms_, status, saw_rx_};
+}
+
 bool SessionDiagnostics::finish(uint64_t now_ms, const char *reason, const std::string &request,
                                 DisconnectRecord &record) {
   if (!active())
     return false;
+  if (failed_write_) {
+    const auto &failure = *failed_write_;
+    now_ms = failure.at_ms;  // Exclude the time spent waiting for BLE teardown.
+    std::snprintf(record.reason, sizeof(record.reason), "GATT write 0x%02X (%ums, RX=%d), ESP closing | %s",
+                  static_cast<unsigned>(failure.status), static_cast<unsigned>(failure.elapsed_ms),
+                  static_cast<int>(failure.saw_rx), reason);
+  } else {
+    std::snprintf(record.reason, sizeof(record.reason), "%s", reason);
+  }
   record.duration_s = static_cast<uint32_t>((now_ms - *started_ms_) / 1000);
   record.polls = polls_;
-  std::snprintf(record.reason, sizeof(record.reason), "%s", reason);
   std::snprintf(record.request, sizeof(record.request), "%s", request.empty() ? "None (between polls)" : request.c_str());
   started_ms_.reset();
   return true;

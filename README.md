@@ -66,6 +66,8 @@ The package enables five diagnostics on the HCC100 controller device. No extra Y
 
 The first three stay unknown until an authenticated session ends. The ESP32 saves the last disconnect and final poll count to flash once per ended session. Cleanup and unsuccessful pairing attempts leave that record intact. An abrupt reset can leave the previous record in place, so check uptime alongside **Pairing Status** in HA history.
 
+The ESP32 sends read requests by writing to a Bluetooth characteristic. A failed write can be the first symptom of a lost link. For example, `GATT write 0x85 (200ms, RX=0), ESP closing | BLE 0x08 - link timeout` records a failed write after 200 ms, followed by a link timeout event. `RX=1` means a notification arrived while that frame was awaiting acknowledgement. It does not confirm a complete reply. `ESP closing` means the reader requested cleanup, so a subsequent local close (`0x16`) can be a consequence of that request. If the stack supplies no reason, the original write status is still recorded.
+
 ### Optional certificate pin
 
 If you already have the controller’s SHA-256 certificate fingerprint from HCC100 Local, you can pin it on the first connection. Add this at the top level of the node configuration. The value accepts 64 hex digits or 32 colon-separated hex bytes.
