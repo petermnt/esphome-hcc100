@@ -1,5 +1,6 @@
 #include "session_diagnostics.h"
 
+#include <cmath>
 #include <cstdio>
 #include <nvs.h>
 
@@ -27,6 +28,15 @@ bool DisconnectRecord::save(const char *key) const {
   const bool saved = nvs_set_blob(handle, key, this, sizeof(*this)) == ESP_OK && nvs_commit(handle) == ESP_OK;
   nvs_close(handle);
   return saved;
+}
+
+float connected_rssi_dbm(bool success, int8_t rssi) {
+  // The controller uses 127 for an unavailable reading.
+  return success && rssi >= -127 && rssi <= 20 ? static_cast<float>(rssi) : NAN;
+}
+
+float supervision_timeout_ms(uint16_t units) {
+  return units >= 10 && units <= 3200 ? static_cast<float>(units * 10U) : NAN;
 }
 
 std::string ble_disconnect_reason(uint16_t code) {

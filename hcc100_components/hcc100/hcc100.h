@@ -19,6 +19,8 @@ struct Diagnostics {
   sensor::Sensor *last_session_duration{};
   sensor::Sensor *successful_polls{};
   sensor::Sensor *esp32_uptime{};
+  sensor::Sensor *connected_rssi{};
+  sensor::Sensor *supervision_timeout{};
 };
 
 class Hcc100 : public esp32_ble_client::BLEClientBase, public ZoneEntities {
@@ -26,6 +28,7 @@ class Hcc100 : public esp32_ble_client::BLEClientBase, public ZoneEntities {
   void setup() override;
   bool parse_device(const esp32_ble_tracker::ESPBTDevice &device) override;
   void set_state(esp32_ble_tracker::ClientState state) override;
+  void gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) override;
   bool gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
                            esp_ble_gattc_cb_param_t *param) override;
 
@@ -34,12 +37,17 @@ class Hcc100 : public esp32_ble_client::BLEClientBase, public ZoneEntities {
     this->explicit_pin_ = true;
   }
   void set_status_sensor(text_sensor::TextSensor *sensor) { this->status_sensor_ = sensor; }
+  void enable_scan_pause(bool continuous) {
+    this->pause_scan_enabled_ = true;
+    this->continuous_scan_ = continuous;
+  }
   void set_poll_interval(uint32_t interval_ms) { this->poll_interval_ms_ = interval_ms; }
   void set_diagnostics(Diagnostics diagnostics) { this->diagnostics_ = diagnostics; }
 
  private:
   enum class Phase { WAIT, OPEN, DISCOVER, SUBSCRIBE, AUTH, READY, POLL, TEARDOWN };
   void idle_status_();
+  void pause_scan_if_authenticated_();
   void finish_discovery_();
   void start_pairing_window_();
   void status_(const char *text);
@@ -54,6 +62,7 @@ class Hcc100 : public esp32_ble_client::BLEClientBase, public ZoneEntities {
   void record_disconnect_(const char *reason);
   void publish_disconnect_(const DisconnectRecord &record);
   void publish_uptime_();
+  void sample_link_();
   bool restore_target_();
   void set_target_(uint64_t address);
   bool select_candidate_(uint64_t address);
@@ -75,11 +84,15 @@ class Hcc100 : public esp32_ble_client::BLEClientBase, public ZoneEntities {
   Phase phase_{Phase::WAIT};
   ControllerDiscovery discovery_;
   bool cooldown_{false};
+  bool pause_scan_enabled_{false};
+  bool continuous_scan_{false};
+  bool resume_scan_{false};
   bool pin_store_ok_{false};
   bool explicit_pin_{false};
   bool pinned_{false};
   bool provisional_{false};
   bool write_pending_{false};
+  bool rssi_pending_{false};
   uint32_t poll_interval_ms_{15000};
   uint32_t poll_started_ms_{0};
   uint16_t tx_{0};

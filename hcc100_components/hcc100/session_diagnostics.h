@@ -19,6 +19,10 @@ struct DisconnectRecord {
 
 std::string ble_disconnect_reason(uint16_t code);
 
+// ESP-IDF reports RSSI in dBm and supervision timeout in units of 10 ms.
+float connected_rssi_dbm(bool success, int8_t rssi);
+float supervision_timeout_ms(uint16_t units);
+
 class SessionDiagnostics {
  public:
   bool active() const { return started_ms_.has_value(); }

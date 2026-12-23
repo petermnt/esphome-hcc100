@@ -11,8 +11,9 @@ from esphome.components import (
     esp32_ble_tracker,
     text_sensor,
 )
-from esphome.const import CONF_ID, CONF_MAC_ADDRESS, ENTITY_CATEGORY_DIAGNOSTIC
-from esphome.core import TimePeriod
+from esphome.components.const import CONF_SCAN_PARAMETERS
+from esphome.const import CONF_CONTINUOUS, CONF_ID, CONF_MAC_ADDRESS, ENTITY_CATEGORY_DIAGNOSTIC
+from esphome.core import CORE, TimePeriod
 from esphome.core.config import Device
 
 from .entities import ZONE_SCHEMA, setup_entities, validate_entities
@@ -54,6 +55,7 @@ CONFIG_SCHEMA = cv.All(
             ),
             cv.Optional("controller_device"): cv.use_id(Device),
             cv.Optional("auto_zone_names", default=False): cv.boolean,
+            cv.Optional("stop_scan_when_authenticated", default=False): cv.boolean,
             cv.Optional("zones", default=[]): cv.ensure_list(ZONE_SCHEMA),
             cv.Optional("certificate_sha256"): fingerprint,
             cv.Optional("pairing_status"): text_sensor.text_sensor_schema(
@@ -75,6 +77,9 @@ async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     await esp32_ble_tracker.register_client(var, config)
+    if config["stop_scan_when_authenticated"]:
+        params = CORE.config["esp32_ble_tracker"][CONF_SCAN_PARAMETERS]
+        cg.add(var.enable_scan_pause(params[CONF_CONTINUOUS]))
     if config[CONF_MAC_ADDRESS] != "auto":
         cg.add(var.set_address(config[CONF_MAC_ADDRESS].as_hex))
     cg.add(var.set_poll_interval(config["poll_interval"].total_milliseconds))

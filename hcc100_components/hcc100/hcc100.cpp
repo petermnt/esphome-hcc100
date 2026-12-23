@@ -1,10 +1,12 @@
 #include "hcc100.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 
+#include <esp_gap_ble_api.h>
 #include <nvs.h>
 #include "binding_store.h"
 #include "esphome/core/hal.h"
@@ -48,7 +50,11 @@ void Hcc100::setup() {
     this->restore_zone_names_();
 #endif
   this->idle_status_();
-  this->set_interval("clock", 1000, [this]() { this->idle_status_(); });
+  this->set_interval("clock", 1000, [this]() {
+    this->idle_status_();
+    // The tracker can still be STARTING when authentication finishes.
+    this->pause_scan_if_authenticated_();
+  });
 }
 
 void Hcc100::set_target_(uint64_t address) {
@@ -221,6 +227,19 @@ void Hcc100::status_(const char *text) {
     this->status_sensor_->publish_state(text);
 }
 
+void Hcc100::pause_scan_if_authenticated_() {
+  if (!this->pause_scan_enabled_ || (this->phase_ != Phase::READY && this->phase_ != Phase::POLL))
+    return;
+  auto *tracker = esp32_ble_tracker::global_esp32_ble_tracker;
+  if (tracker == nullptr || !tracker->scan_running())
+    return;
+  // stop_scan() also clears continuous scanning. Only restore it if we
+  // stopped a running scanner and the node was configured to keep scanning.
+  this->resume_scan_ = this->continuous_scan_;
+  tracker->stop_scan();
+  ESP_LOGI(TAG, "Pausing BLE scanning while authenticated");
+}
+
 void Hcc100::idle_status_() {
   if (this->phase_ != Phase::WAIT || this->cooldown_)
     return;
@@ -293,6 +312,39 @@ void Hcc100::publish_uptime_() {
   this->diagnostics_.esp32_uptime->publish_state(millis_64() / 1000ULL);
 }
 
+void Hcc100::sample_link_() {
+  // Read the negotiated values from the stack. The tracker does not forward
+  // connection parameter updates to clients. Neither query sends a GATT write.
+  esp_gap_conn_params_t params{};
+  const bool valid = esp_ble_get_current_conn_params(this->get_remote_bda(), &params) == ESP_OK;
+  this->diagnostics_.supervision_timeout->publish_state(valid ? supervision_timeout_ms(params.timeout) : NAN);
+
+  if (this->rssi_pending_)
+    return;
+  if (esp_ble_gap_read_rssi(this->get_remote_bda()) != ESP_OK) {
+    this->diagnostics_.connected_rssi->publish_state(NAN);
+    return;
+  }
+  this->rssi_pending_ = true;
+  // A missing GAP callback must not block subsequent samples or end the session.
+  this->set_timeout("link_rssi", 5000, [this]() {
+    this->rssi_pending_ = false;
+    this->diagnostics_.connected_rssi->publish_state(NAN);
+  });
+}
+
+void Hcc100::gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) {
+  BLEClientBase::gap_event_handler(event, param);
+  if (event != ESP_GAP_BLE_READ_RSSI_COMPLETE_EVT || !this->rssi_pending_ ||
+      !this->check_addr(param->read_rssi_cmpl.remote_addr))
+    return;
+  this->cancel_timeout("link_rssi");
+  this->rssi_pending_ = false;
+  const auto &result = param->read_rssi_cmpl;
+  this->diagnostics_.connected_rssi->publish_state(
+      connected_rssi_dbm(result.status == ESP_BT_STATUS_SUCCESS, result.rssi));
+}
+
 void Hcc100::publish_disconnect_(const DisconnectRecord &record) {
   const auto &sensors = this->diagnostics_;
   sensors.last_disconnect_reason->publish_state(record.reason);
@@ -333,6 +385,13 @@ void Hcc100::end_attempt_() {
   this->cooldown_ = true;
   this->status_("Disconnected - waiting to retry");
   this->set_timeout("retry", RETRY_MS, [this]() {
+    if (this->resume_scan_) {
+      this->resume_scan_ = false;
+      auto *tracker = esp32_ble_tracker::global_esp32_ble_tracker;
+      tracker->set_scan_continuous(true);
+      tracker->start_scan_if_idle();
+      ESP_LOGI(TAG, "Resuming BLE scanning for controller discovery");
+    }
     this->cooldown_ = false;
     this->idle_status_();
   });
@@ -430,8 +489,15 @@ void Hcc100::subscribe_() {
 void Hcc100::stop_polling_() {
   this->cancel_timeout("next_poll");
   this->cancel_timeout("read_deadline");
-  if (this->phase_ == Phase::READY || this->phase_ == Phase::POLL)
+  this->cancel_timeout("link_rssi");
+  this->rssi_pending_ = false;
+  if (this->phase_ == Phase::READY || this->phase_ == Phase::POLL) {
+    if (this->diagnostics_.connected_rssi != nullptr) {
+      this->diagnostics_.connected_rssi->publish_state(NAN);
+      this->diagnostics_.supervision_timeout->publish_state(NAN);
+    }
     this->invalidate();
+  }
 }
 
 void Hcc100::start_poll_() {
@@ -467,6 +533,7 @@ void Hcc100::finish_exchange_() {
       this->session_.begin(millis_64());
       this->diagnostics_.successful_polls->publish_state(0);
     }
+    this->pause_scan_if_authenticated_();
     this->status_("Authenticated");
     this->publish_firmware(this->auth_.firmware());
 #ifdef USE_HCC100_AUTO_NAMES
@@ -480,8 +547,10 @@ void Hcc100::finish_exchange_() {
     this->update_zone_names_(*this->auth_.poll_result());
 #endif
     this->publish(*this->auth_.poll_result());
-    if (this->session_.active())
+    if (this->session_.active()) {
       this->diagnostics_.successful_polls->publish_state(this->session_.poll_completed());
+      this->sample_link_();
+    }
     this->phase_ = Phase::READY;
     const uint32_t elapsed = millis() - this->poll_started_ms_;
     ESP_LOGD(TAG, "Controller poll completed in %u ms", static_cast<unsigned>(elapsed));

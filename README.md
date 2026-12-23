@@ -19,6 +19,19 @@ To keep using a particular version of the HCC100 package, replace `dev` with the
 
 The package uses one BLE client slot and supplies an SNTP clock so the ESP32 can check the certificate dates even while Home Assistant is down. For a dedicated reader that should stay up through long Home Assistant outages, set `reboot_timeout: 0s` under the node’s existing `api:` configuration. ESPHome otherwise defaults to restarting the node after 15 minutes without an API client. [ESPHome API settings](https://esphome.io/components/api/#configuration-variables)
 
+### Pause scanning on a dedicated reader
+
+On an ESP32 dedicated to the HCC100, remove the node's `bluetooth_proxy:` block and add this option under `hcc100:`. The package already includes `esp32_ble_tracker:` for discovery.
+
+```yaml
+hcc100:
+  stop_scan_when_authenticated: true
+```
+
+The ESP32 listens for the controller button, then pauses BLE scanning once authenticated. The connected HCC100 continues to send readings. After a disconnect, the reader resumes continuous scanning during the retry cycle so the next button presses can be detected. A manually started scan with `continuous: false` stays under manual control.
+
+The option defaults to `false`. Leave it off on shared nodes because it pauses scanning for **all** BLE components on the ESP32, including presence tracking.
+
 ### How rooms appear in Home Assistant
 
 With the default configuration, the first authenticated poll reads the assigned rooms and their names. A controller room named `Bedroom` becomes a device named **HCC100 Bedroom** with a **Temperature** entity. The optional `hcc100_controller_name` substitution changes the controller name and the prefix for automatically named rooms. Temperatures and setpoints have one decimal place and demand percentages have none.
@@ -54,7 +67,7 @@ Polling starts immediately after authentication and normally repeats every 15 se
 
 ### Investigate a dropped connection
 
-The package enables five diagnostics on the HCC100 controller device. No extra YAML is required.
+The package enables seven connection diagnostics on the HCC100 controller device. No extra YAML is required.
 
 | Entity | What to look for |
 | --- | --- |
@@ -63,6 +76,10 @@ The package enables five diagnostics on the HCC100 controller device. No extra Y
 | Last session duration | Seconds from successful authentication to the observed disconnect. Compare several sessions for a repeating cutoff. |
 | Successful polls | Complete scans since authentication. The count freezes on disconnect and resets at the next successful authentication. |
 | ESP32 uptime | Seconds since the node booted, updated every minute. A drop in uptime indicates an ESP32 restart. |
+| Connected RSSI | Signal strength of the connected HCC100 in dBm. Values closer to zero indicate a stronger signal. |
+| Supervision timeout | The negotiated BLE link timeout in milliseconds. This is how long the link can go without a valid packet before the Bluetooth stack declares it lost. |
+
+After each complete poll the ESP32 reads both link measurements from its Bluetooth stack, even with scanning paused. They become unknown on disconnect. Check their HA history just before the drop. A brief interruption can occur between samples. These diagnostics leave the negotiated settings and the HCC100 read deadline unchanged.
 
 The first three stay unknown until an authenticated session ends. The ESP32 saves the last disconnect and final poll count to flash once per ended session. Cleanup and unsuccessful pairing attempts leave that record intact. An abrupt reset can leave the previous record in place, so check uptime alongside **Pairing Status** in HA history.
 
@@ -110,7 +127,7 @@ esphome config examples/esp32-auto.yaml
 esphome compile examples/esp32-auto.yaml
 ```
 
-CI builds both examples on ESPHome 2026.11.1 and 2026.12.1. It runs the peer tests with legacy Mbed TLS and with Mbed TLS 4.1.1 using ESP-IDF’s exclusive-buffer setting. To run the protocol tests, use a Python 3.13+ virtual environment, a C++17 compiler, Mbed TLS development headers and libraries (Ubuntu 24.04 package `libmbedtls-dev`), and the ArduinoJson 7.4.3 headers.
+CI builds both examples on ESPHome 2026.11.1, 2026.12.1 and 2026.12.2. It runs the peer tests with legacy Mbed TLS and with Mbed TLS 4.1.1 using ESP-IDF’s exclusive-buffer setting. To run the protocol tests, use a Python 3.13+ virtual environment, a C++17 compiler, Mbed TLS development headers and libraries (Ubuntu 24.04 package `libmbedtls-dev`), and the ArduinoJson 7.4.3 headers.
 
 ```sh
 git submodule update --init tests/reference

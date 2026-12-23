@@ -9,10 +9,13 @@ from esphome.const import (
     CONF_ID,
     CONF_NAME,
     DEVICE_CLASS_DURATION,
+    DEVICE_CLASS_SIGNAL_STRENGTH,
     DEVICE_CLASS_TEMPERATURE,
     ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
     UNIT_CELSIUS,
+    UNIT_DECIBEL_MILLIWATT,
+    UNIT_MILLISECOND,
     UNIT_PERCENT,
     UNIT_SECOND,
     __version__ as ESPHOME_VERSION,
@@ -74,6 +77,21 @@ DIAGNOSTICS = {
     "last_session_duration": ("Last session duration", DIAGNOSTIC_DURATION),
     "successful_polls": ("Successful polls", sensor.sensor_schema(**DIAGNOSTIC_NUMBER)),
     "esp32_uptime": ("ESP32 uptime", DIAGNOSTIC_DURATION),
+    "connected_rssi": (
+        "Connected RSSI",
+        sensor.sensor_schema(
+            **DIAGNOSTIC_NUMBER,
+            unit_of_measurement=UNIT_DECIBEL_MILLIWATT,
+            device_class=DEVICE_CLASS_SIGNAL_STRENGTH,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+    ),
+    "supervision_timeout": (
+        "Supervision timeout",
+        sensor.sensor_schema(
+            **DIAGNOSTIC_NUMBER, unit_of_measurement=UNIT_MILLISECOND, device_class=DEVICE_CLASS_DURATION
+        ),
+    ),
 }
 ZONE_SCHEMA = cv.Schema(
     {

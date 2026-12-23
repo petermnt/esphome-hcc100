@@ -27,6 +27,8 @@ def check_diagnostics(code, decimals):
         "last_session_duration": ("sensor", "Last session duration"),
         "successful_polls": ("sensor", "Successful polls"),
         "esp32_uptime": ("sensor", "ESP32 uptime"),
+        "connected_rssi": ("sensor", "Connected RSSI"),
+        "supervision_timeout": ("sensor", "Supervision timeout"),
     }
     (group,) = re.findall(r"->set_diagnostics\(hcc100::Diagnostics\{([^}]+)\}\);", code)
     fields = dict(re.findall(r"\.(\w+) = (\w+),", group))
@@ -41,11 +43,17 @@ def check_diagnostics(code, decimals):
         line = registration.group()
         assert "category:diagnostic" in line and "disabled_by_default" not in line, field
         if kind == "sensor":
-            assert decimals.get(var) == "0" and f"{var}->set_state_class(" not in code, field
+            assert decimals.get(var) == "0", field
+            if field == "connected_rssi":
+                assert "dc:signal_strength" in line and "uom:dBm" in line, field
+                assert f"{var}->set_state_class(sensor::STATE_CLASS_MEASUREMENT);" in code, field
+                continue
+            assert f"{var}->set_state_class(" not in code, field
             if field == "successful_polls":
                 assert "uom:" not in line and "dc:" not in line, field
             else:
-                assert "dc:duration" in line and "uom:s" in line, field
+                unit = "ms" if field == "supervision_timeout" else "s"
+                assert "dc:duration" in line and f"uom:{unit}" in line, field
     return set(fields.values())
 
 
@@ -56,6 +64,9 @@ def main():
     args = parser.parse_args()
     code = args.source.read_text()
     automatic = args.mode == "auto"
+    # Only the dedicated example opts into pausing the node-wide scanner.
+    pauses = re.findall(r"->enable_scan_pause\((\w+)\);", code)
+    assert pauses == ([] if automatic else ["true"]), pauses
     addresses = re.findall(r"->set_address\(([^)]+)\);", code)
     assert addresses == ([] if automatic else ["0x020000000001ULL"]), addresses
     zones = range(1, 9) if automatic else (1, 3)

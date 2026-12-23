@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <map>
@@ -181,7 +182,23 @@ static void test_diagnostics() {
   flash = {};
 }
 
+static void test_link_measurements() {
+  assert(connected_rssi_dbm(true, -78) == -78);
+  assert(connected_rssi_dbm(true, -127) == -127);
+  assert(connected_rssi_dbm(true, 20) == 20);
+  assert(std::isnan(connected_rssi_dbm(true, 127)));
+  assert(std::isnan(connected_rssi_dbm(true, -128)));
+  assert(std::isnan(connected_rssi_dbm(true, 21)));
+  assert(std::isnan(connected_rssi_dbm(false, -55)));
+  assert(supervision_timeout_ms(10) == 100);
+  assert(supervision_timeout_ms(400) == 4000);
+  assert(supervision_timeout_ms(3200) == 32000);
+  assert(std::isnan(supervision_timeout_ms(9)));
+  assert(std::isnan(supervision_timeout_ms(3201)));
+}
+
 int main() {
+  test_link_measurements();
   test_write_failure_diagnostics();
   test_diagnostics();
   ControllerBinding verified{0x0123456789abULL, {}}, other{0xfedcba987654ULL, {}};

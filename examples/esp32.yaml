@@ -22,3 +22,7 @@ wifi:
 
 packages:
   hcc100: !include ../hcc100.yaml
+
+# Dedicated reader. This pauses scanning for all BLE components on this ESP32.
+hcc100:
+  stop_scan_when_authenticated: true
